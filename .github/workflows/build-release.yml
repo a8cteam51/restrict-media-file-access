@@ -18,8 +18,13 @@ jobs:
         run: |
           composer run-script packages-install -- --no-dev
 
-      - name: Zip Folder
-        run: zip -r ${{ github.event.repository.name }}.zip . -x ".git/*" ".github/*" "node_modules/*" ".gitignore" ".editorconfig" ".phpcs.xml" "composer.json" "composer.lock"
+      - name: Zip the plugin inside its own folder
+        working-directory: ..
+        env:
+          PLUGIN: ${{ github.event.repository.name }}
+        run: |
+          zip -r "$PLUGIN.zip" "$PLUGIN" -x "$PLUGIN/.git/*" "$PLUGIN/.github/*" "$PLUGIN/node_modules/*" "$PLUGIN/.gitignore" "$PLUGIN/.editorconfig" "$PLUGIN/.phpcs.xml" "$PLUGIN/composer.json" "$PLUGIN/composer.lock"
+          mv "$PLUGIN.zip" "$PLUGIN/"
 
       - name: Release
         uses: softprops/action-gh-release@v1

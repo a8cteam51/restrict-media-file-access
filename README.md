@@ -5,7 +5,7 @@
 **Requires at least:** 6.5  
 **Tested up to:** 6.5  
 **Requires PHP:** 8.3  
-**Stable tag:** 1.5.1.1  
+**Stable tag:** 1.5.2  
 **License:** GPLv3 or later  
 **License URI:** <http://www.gnu.org/licenses/gpl-3.0.html>  
 
@@ -194,7 +194,7 @@ Yes, the plugin works with all file types that WordPress allows uploading.
 
 ### How does it handle image sizes?
 
-All image sizes (thumbnails, medium, large, etc.) are automatically protected when you protect the original image.
+All image sizes (thumbnails, medium, large, etc.) are automatically protected when you protect the original image. The same goes for the other files WordPress keeps for an image: the full-size original of a scaled, rotated or converted image, and the versions from before an edit in the image editor.
 
 ### Can I use the REST API to manage file restrictions?
 
@@ -205,6 +205,15 @@ Yes, the plugin provides REST API endpoints for programmatically managing file r
 We welcome contributions! Please feel free to submit a Pull Request.
 
 ## Changelog
+
+### 1.5.2
+
+* Restrict every file WordPress keeps for an attachment, including the originals of scaled, rotated and converted images and the versions from before an edit. They are moved back when the restriction is removed and deleted with the attachment.
+* Replace links to the originals and pre-edit versions of an image in posts when it is restricted, and restore them when the restriction is removed. While restricted, these links show the current version of the image. The video WordPress makes from an animated GIF has no protected link, so it is not available while the GIF is restricted.
+* Keep the names of new uploads different from every file of a restricted image, so two images can never share a file.
+* Serve the requested size of scaled, rotated and edited images instead of the full-size file.
+* Keep the file name of an image that was edited while restricted when the restriction is removed, and keep track of its sizes and earlier versions.
+* Fix links in posts on sites that add arguments to attachment links or keep WordPress in its own directory.
 
 ### 1.5.1.1
 

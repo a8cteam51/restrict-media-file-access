@@ -30,6 +30,9 @@ class Attachments {
 		add_filter( 'wp_get_attachment_url', array( $this, 'modify_attachment_url' ), 10, 2 );
 		add_filter( 'wp_get_attachment_metadata', array( $this, 'modify_attachment_metadata' ), 10, 2 );
 
+		// Before WordPress handles the request at priority 1
+		add_action( 'wp_ajax_image-editor', array( $this, 'keep_file_names_for_image_editor' ), 0 );
+
 		// Add filter for image srcset and sizes
 		add_filter( 'wp_calculate_image_srcset', array( $this, 'modify_image_srcset' ), 10, 5 );
 
@@ -108,6 +111,32 @@ class Attachments {
 		}
 
 		return $this->update_metadata_with_hash( $data, $file_hash, $attachment_id );
+	}
+
+	/**
+	 * Give the image editor the real file names until it has saved them, because it stores the metadata it reads.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @return void
+	 */
+	public function keep_file_names_for_image_editor(): void {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		if ( ! in_array( $_POST['do'] ?? '', array( 'save', 'scale', 'restore' ), true ) ) {
+			return;
+		}
+
+		$modify_metadata = array( $this, 'modify_attachment_metadata' );
+
+		remove_filter( 'wp_get_attachment_metadata', $modify_metadata );
+		add_filter(
+			'wp_update_attachment_metadata',
+			static function ( $data ) use ( $modify_metadata ) {
+				add_filter( 'wp_get_attachment_metadata', $modify_metadata, 10, 2 );
+				return $data;
+			}
+		);
 	}
 
 	/**
@@ -245,14 +274,14 @@ class Attachments {
 			return $attachment_id;
 		}
 
-		// Try metadata-based search
-		$attachment_id = $this->find_by_metadata_basename( $url_path );
+		// Try restricted file URLs map
+		$attachment_id = $this->find_by_restricted_urls_map( $url, $url_path, $upload_dir );
 		if ( 0 !== $attachment_id ) {
 			return $attachment_id;
 		}
 
-		// Try restricted file URLs map
-		$attachment_id = $this->find_by_restricted_urls_map( $url, $url_path, $upload_dir );
+		// Try metadata-based search
+		$attachment_id = $this->find_by_metadata_basename( $url_path );
 		if ( 0 !== $attachment_id ) {
 			return $attachment_id;
 		}
@@ -273,7 +302,7 @@ class Attachments {
 		$attachment_id = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT post_id FROM {$wpdb->postmeta}
-			 WHERE meta_key = '_original_file_path'
+			 WHERE meta_key IN ( '_original_file_path', '_wp_attached_file' )
 			   AND meta_value = %s
 			 LIMIT 1",
 				$url_path
@@ -299,9 +328,9 @@ class Attachments {
 		$attachment_ids = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT post_id FROM {$wpdb->postmeta}
-			 WHERE meta_key = '_wp_attachment_metadata'
+			 WHERE meta_key IN ( '_wp_attachment_metadata', '_wp_attachment_backup_sizes' )
 			   AND meta_value LIKE %s",
-				'%' . $wpdb->esc_like( $basename ) . '%'
+				'%"' . $wpdb->esc_like( $basename ) . '"%'
 			)
 		);
 
@@ -344,6 +373,11 @@ class Attachments {
 
 		if ( ! $attachment_id ) {
 			return 0;
+		}
+
+		$urls_map = get_post_meta( $attachment_id, '_restricted_file_urls_map', true );
+		if ( isset( $urls_map[ $url ] ) ) {
+			return (int) $attachment_id;
 		}
 
 		// Check original sizes paths

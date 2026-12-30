@@ -97,6 +97,22 @@ class AttachmentsRemoval {
 			return;
 		}
 
+		// Older versions let the image editor overwrite the size names in the metadata.
+		$original_sizes_paths = array_filter( (array) get_post_meta( $attachment_id, '_original_sizes_paths', true ), 'is_string' );
+
+		$names = array_merge(
+			( new AttachmentsFileManager() )->get_companion_file_names( $attachment_id, $metadata ),
+			array_map( 'wp_basename', $original_sizes_paths )
+		);
+
+		foreach ( array_diff( $names, array( '' ) ) as $name ) {
+			$companion_path = dirname( $file_path ) . '/' . $name;
+
+			if ( Filesystem::exists( $companion_path ) ) {
+				Filesystem::delete( $companion_path );
+			}
+		}
+
 		$this->delete_size_variations( $file_path, $metadata, $protected_dir );
 	}
 

@@ -75,6 +75,9 @@ class AttachmentsTracking {
 	private function process_media_urls( int $media_id, array $urls, string $post_content ): string {
 		$is_restricted = rmfa_is_media_restricted( $media_id );
 
+		// Longer URLs first, because the full size URL is part of the size URLs.
+		rsort( $urls );
+
 		foreach ( $urls as $url ) {
 			$should_fix_url = $is_restricted
 				? ! str_contains( $url, '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_PATH . '/' )
@@ -109,7 +112,11 @@ class AttachmentsTracking {
 
 		foreach ( $restricted_file_urls_map as $old_url => $new_url ) {
 			if ( str_contains( $url, $old_url ) ) {
-				$post_content = str_replace( $url, $new_url, $post_content );
+				// Query args and anchors stay, but the dimensions of a size that no longer exists do not.
+				$rest = explode( $old_url, $url, 2 )[1];
+				$rest = 1 === preg_match( '/^[?#]/', $rest ) ? $rest : '';
+
+				return str_replace( $url, $new_url . $rest, $post_content );
 			}
 		}
 
@@ -158,7 +165,7 @@ class AttachmentsTracking {
 	private function get_url_patterns(): array {
 		$upload_dir      = wp_upload_dir();
 		$upload_base_url = preg_quote( $upload_dir['baseurl'], '/' );
-		$site_url        = preg_quote( site_url(), '/' );
+		$site_url        = preg_quote( home_url(), '/' );
 
 		return array(
 			'upload_base_url' => $upload_base_url,

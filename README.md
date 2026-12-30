@@ -5,7 +5,7 @@
 **Requires at least:** 6.5  
 **Tested up to:** 6.5  
 **Requires PHP:** 8.3  
-**Stable tag:** 1.5.1  
+**Stable tag:** 1.5.1.1  
 **License:** GPLv3 or later  
 **License URI:** <http://www.gnu.org/licenses/gpl-3.0.html>  
 
@@ -20,7 +20,7 @@ Restrict Media File Access is a powerful WordPress plugin that helps you protect
 ### Key Features
 
 * **Selective File Protection**: Choose which media files to protect on a per-file basis
-* **Secure File Storage**: Protected files are moved to a secure directory outside the public uploads folder
+* **Secure File Storage**: Protected files are moved to a `.protected` folder inside uploads that the web server must not serve directly (see [Web server configuration](#web-server-configuration))
 * **Automatic Image Handling**: Supports all image sizes and variations
 * **Performance-Optimized**: Built with performance in mind, using WordPress filesystem abstraction
 * **Developer Friendly**: Includes filters and actions for customization
@@ -29,7 +29,7 @@ Restrict Media File Access is a powerful WordPress plugin that helps you protect
 ### Requirements
 
 * Pretty permalinks must be used
-* The server needs to support dot folders
+* The server needs to support dot folders, and must refuse direct requests for them (see [Web server configuration](#web-server-configuration))
 
 ### Technical Features
 
@@ -59,6 +59,23 @@ Restrict Media File Access is a powerful WordPress plugin that helps you protect
 3. Navigate to Plugins → Add New → Upload Plugin
 4. Upload the ZIP file and click "Install Now"
 5. Activate the plugin
+6. Check **Tools → Site Health** for the "Restricted media files" result
+
+### Web server configuration
+
+Protected files live in `wp-content/uploads/.protected/`. Requests for that folder must never be answered with a file, otherwise anyone who knows a file's address can skip the access check. Site Health requests harmless test files and reports whether the folder is reachable. It tests the address WordPress uses for uploads, so if that is a CDN, add the rule to the site's own server as well.
+
+* **Apache, and other servers that read `.htaccess`**: the plugin writes a `.htaccess` that refuses direct requests. It has no effect where `AllowOverride None` is set, or where another server, such as nginx, serves static files in front of Apache.
+* **nginx**: `.htaccess` is ignored, so add this rule to the `server` block. It must come before any other regex `location`, such as one for image extensions, because nginx uses the first one that matches. If a `location ^~` block already handles uploads, put the rule inside that block instead, because nginx skips the other regex locations there:
+
+```nginx
+location ~ /\.protected/ {
+	deny all;
+}
+```
+
+* **Other servers**: add an equivalent rule for any path that contains `/.protected/`. On multisite, each site has its own folder under `uploads/sites/<id>/`.
+* **Managed hosting**: some hosts already refuse requests for dot folders. Site Health shows whether yours does.
 
 ## Usage
 
@@ -107,7 +124,7 @@ $protector->serve_request( $segment ); // never returns for a non-empty $segment
 * Uses WordPress Filesystem API
 * Implements proper cache control
 * Secure hash-based file access
-* No direct file access
+* Direct requests for protected files are refused, given the [web server configuration](#web-server-configuration) above
 
 ## REST API
 
@@ -127,7 +144,7 @@ All endpoints require WordPress authentication. You can authenticate using:
 
 ### Permissions
 
-* **All endpoints**: Require `upload_files` capability and `edit_post` capability for the specific file ID
+* **Media endpoints**: Require `upload_files` capability and `edit_post` capability for the specific file ID
 
 ### Endpoints
 
@@ -155,7 +172,7 @@ All endpoints require WordPress authentication. You can authenticate using:
 
 ### Security Notes
 
-1. All endpoints require `upload_files` capability and `edit_post` capability for the specific file ID
+1. The media endpoints require `upload_files` capability and `edit_post` capability for the specific file ID
 2. File IDs are validated to ensure they are valid attachments
 3. File existence is verified before processing
 4. All input is sanitized and validated
@@ -165,7 +182,7 @@ All endpoints require WordPress authentication. You can authenticate using:
 
 ### What happens to protected files when the plugin is deactivated?
 
-Protected files remain in the secure directory but become inaccessible. Upon reactivation, all protected files become accessible again.
+Protected files stay in the `.protected` folder and their `protected-files` links stop working. Upon reactivation, all protected files become accessible again. The folder and its `.htaccess` are kept, so keep any server rule you added for as long as the folder exists.
 
 ### Can I protect files selectively?
 
@@ -188,6 +205,13 @@ Yes, the plugin provides REST API endpoints for programmatically managing file r
 We welcome contributions! Please feel free to submit a Pull Request.
 
 ## Changelog
+
+### 1.5.1.1
+
+* Refuse direct web requests for the `.protected` folder on Apache and other servers that read `.htaccess`. Existing sites get the rule on the first request after updating.
+* Add a Site Health test that warns when restricted files can be downloaded directly.
+* Document the web server configuration, including the rule nginx needs.
+* Use a neutral identifier for restricted attachments in feeds.
 
 ### 1.5.1
 

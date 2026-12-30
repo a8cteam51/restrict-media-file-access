@@ -38,6 +38,9 @@ class Attachments {
 
 		// Add filter for attachment image attributes
 		add_filter( 'wp_get_attachment_image_attributes', array( $this, 'modify_attachment_image_attributes' ), 10, 2 );
+
+		// Add filter for the attachment GUID, which holds the original file URL
+		add_filter( 'get_the_guid', array( $this, 'modify_feed_guid' ), 10, 2 );
 	}
 
 	/**
@@ -385,6 +388,25 @@ class Attachments {
 		$attr['rmfa-protected'] = 'true';
 
 		return $attr;
+	}
+
+	/**
+	 * Keep the original file URL of protected files out of feeds.
+	 *
+	 * @since   1.5.1.1
+	 * @version 1.5.1.1
+	 *
+	 * @param string $guid    The post GUID.
+	 * @param int    $post_id The post ID.
+	 *
+	 * @return string An identifier without the file path if protected, original GUID otherwise
+	 */
+	public function modify_feed_guid( string $guid, int $post_id ): string {
+		if ( ! is_feed() || ! rmfa_is_media_restricted( $post_id ) ) {
+			return $guid;
+		}
+
+		return home_url( '/?attachment_id=' . $post_id );
 	}
 
 	/**

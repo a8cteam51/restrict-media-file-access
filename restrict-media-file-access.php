@@ -14,7 +14,7 @@
  * Plugin Name:             Restrict Media File Access
  * Plugin URI:              https://wpspecialprojects.wordpress.com
  * Description:             Restrict access to media files by custom access control.
- * Version:                 1.5.1
+ * Version:                 1.5.1.1
  * Requires at least:       6.4
  * Tested up to:            6.8
  * Requires PHP:            8.3
@@ -83,13 +83,7 @@ if ( is_wp_error( RESTRICT_MEDIA_FILE_ACCESS_REQUIREMENTS ) ) {
 register_activation_hook(
 	__FILE__,
 	function () {
-		// Create protected directory if it doesn't exist
-		$upload_dir    = wp_upload_dir();
-		$protected_dir = $upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR;
-
-		if ( ! file_exists( $protected_dir ) ) {
-			wp_mkdir_p( $protected_dir );
-		}
+		( new A8C\SpecialProjects\RestrictMediaFileAccess\ProtectedDirectory() )->guard();
 
 		// Check if we need to run the initial attachment tracking setup
 		$has_run_initial_setup = get_option( '_rmfa_initial_setup_completed', false );

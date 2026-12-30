@@ -41,6 +41,7 @@ restrict-media-file-access/
 │
 ├── src/                            ← PSR-4 autoloaded PHP (A8C\SpecialProjects\RestrictMediaFileAccess\)
 │   ├── Plugin.php                  ← Singleton main class; registers all services
+│   ├── ProtectedDirectory.php      ← Writes the deny rule into .protected (activation, init, before each move)
 │   ├── Attachments.php             ← URL modification, metadata, srcset, image attributes
 │   ├── AttachmentsAdmin.php        ← Admin UI: restriction checkbox, media column, meta box
 │   ├── AttachmentsFileManager.php  ← Core: protect/unprotect files, move, URL replacement
@@ -56,7 +57,8 @@ restrict-media-file-access/
 │   ├── RestApi.php                 ← REST API endpoints (restrict, status)
 │   ├── RewriteRules.php            ← WordPress rewrite rules for protected-files/{hash}
 │   ├── SelfUpdate.php              ← GitHub-hosted auto-updates
-│   └── Settings.php                ← Media Settings page section
+│   ├── Settings.php                ← Media Settings page section
+│   └── SiteHealth.php              ← Site Health test: is .protected reachable over HTTP?
 │
 ├── includes/                       ← Procedural PHP files loaded by functions.php
 │   ├── constants.php               ← RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR, _PROTECTED_PATH
@@ -98,7 +100,7 @@ restrict-media-file-access/
 
 ### Bootstrap
 
-`restrict-media-file-access.php` defines constants, loads `functions-bootstrap.php`, loads translations, declares WC compatibility, validates requirements, and hooks `plugins_loaded` → `Plugin::get_instance()->maybe_initialize()`. Activation creates the `.protected` directory, schedules initial tracking setup, and sets a transient to flush rewrite rules. See `.agents/skills/rmfa-architecture/SKILL.md` for the full bootstrap sequence.
+`restrict-media-file-access.php` defines constants, loads `functions-bootstrap.php`, loads translations, declares WC compatibility, validates requirements, and hooks `plugins_loaded` → `Plugin::get_instance()->maybe_initialize()`. Activation creates the `.protected` directory with its deny rule, schedules initial tracking setup, and sets a transient to flush rewrite rules. See `.agents/skills/rmfa-architecture/SKILL.md` for the full bootstrap sequence.
 
 ### Service Pattern
 
@@ -111,6 +113,8 @@ Registered services (in order):
 | `self-update` | `SelfUpdate` |
 | `cron` | `Cron` |
 | `settings` | `Settings` |
+| `protected-directory` | `ProtectedDirectory` |
+| `site-health` | `SiteHealth` |
 | `attachments-protector` | `AttachmentsProtector` |
 | `jetpack-compatibility` | `JetpackCompatibility` |
 | `attachments` | `Attachments` |
@@ -128,6 +132,7 @@ All routes registered under `restrict-media-file-access/v1`:
 
 - `POST /media/{file_id}/restrict` — Restrict or unrestrict a file.
 - `GET /media/{file_id}/status` — Get file restriction status and metadata.
+- `GET /site-health/protected-directory` — Run the Site Health test (requires `view_site_health_checks`).
 
 ### File Protection
 
@@ -263,7 +268,7 @@ The following skills from [WordPress/agent-skills](https://github.com/WordPress/
 ### Important Notes
 
 - **Pretty permalinks required:** The rewrite rules for `protected-files/{hash}` require pretty permalinks to be enabled.
-- **Dot folder support:** The server must support folders starting with `.` (e.g., `.protected`).
+- **Dot folder support:** The server must support folders starting with `.` (e.g., `.protected`) and refuse direct requests for them. The plugin only ships an `.htaccess`; nginx needs its own rule (see README).
 - **Singleton pattern:** `Plugin` is a singleton. In tests, reset via reflection.
 - **WooCommerce compatibility:** The plugin declares HPOS compatibility but does not depend on WooCommerce.
 - **Protected directory:** Created at `wp-content/uploads/.protected/` on activation. Mirrors the year/month subdirectory structure of the regular uploads directory.

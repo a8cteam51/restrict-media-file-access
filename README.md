@@ -211,9 +211,11 @@ We welcome contributions! Please feel free to submit a Pull Request.
 * Restrict every file WordPress keeps for an attachment, including the originals of scaled, rotated and converted images and the versions from before an edit. They are moved back when the restriction is removed and deleted with the attachment.
 * Replace links to the originals and pre-edit versions of an image in posts when it is restricted, and restore them when the restriction is removed. While restricted, these links show the current version of the image. The video WordPress makes from an animated GIF has no protected link, so it is not available while the GIF is restricted.
 * Keep the names of new uploads different from every file of a restricted image, so two images can never share a file.
-* Serve the requested size of scaled, rotated and edited images instead of the full-size file.
+* Serve the requested size of scaled, rotated and edited images instead of the full-size file. When an edit left a size out because the new image is too small for it, the edited full-size image is shown.
 * Keep the file name of an image that was edited while restricted when the restriction is removed, and keep track of its sizes and earlier versions.
 * Fix links in posts on sites that add arguments to attachment links or keep WordPress in its own directory.
+* Never delete or move the files of another image with the same name when an image is deleted or its restriction is removed.
+* Keep the links of an image working when its original is restored after an older version restricted the edited image. Links that such a restore already broke work again once the restriction is removed.
 
 ### 1.5.1.1
 

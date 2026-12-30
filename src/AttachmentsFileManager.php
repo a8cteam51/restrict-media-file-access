@@ -178,9 +178,8 @@ class AttachmentsFileManager {
 		$upload_dir = wp_upload_dir();
 
 		if ( strpos( $file_path, $upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' ) === 0 ) {
-			// Get original file paths
-			$original_file_path   = get_post_meta( $attachment_id, '_original_file_path', true );
-			$original_sizes_paths = get_post_meta( $attachment_id, '_original_sizes_paths', true );
+			// Get original file path
+			$original_file_path = get_post_meta( $attachment_id, '_original_file_path', true );
 
 			if ( empty( $original_file_path ) ) {
 				rmfa_log_error( 'rmfa_move_back_to_uploads_directory_original_file_path_not_found:' . $attachment_id );
@@ -189,10 +188,6 @@ class AttachmentsFileManager {
 
 			// Editing a protected image renames it, but never moves it to another folder.
 			$original_file_path = dirname( $original_file_path ) . '/' . basename( $file_path );
-
-			if ( empty( $original_sizes_paths ) ) {
-				$original_sizes_paths = null;
-			}
 
 			// Get all sizes of the attachment
 			$metadata = wp_get_attachment_metadata( $attachment_id, true );
@@ -211,7 +206,7 @@ class AttachmentsFileManager {
 
 			$old_media_metadata = $metadata;
 
-			$this->move_files_back_to_original_location( $attachment_id, $file_path, $original_file_path, $metadata, $original_sizes_paths );
+			$this->move_files_back_to_original_location( $attachment_id, $file_path, $original_file_path, $metadata );
 			$this->update_metadata_for_unprotected_file( $attachment_id, $metadata, $original_file_path );
 			$this->cleanup_original_paths( $attachment_id );
 
@@ -311,32 +306,30 @@ class AttachmentsFileManager {
 			return $urls_map;
 		}
 
-		// Normalize the URLs in case of query args.
-		$old_path = (string) wp_parse_url( $old_media_url, PHP_URL_PATH );
-		$new_path = (string) wp_parse_url( $new_media_url, PHP_URL_PATH );
-
 		// Use the meta hash as the source of truth.
-		$old_hash = rmfa_get_media_protected_file_hash( $attachment_id );
-		if ( null === $old_hash ) {
-			$old_hash = basename( $old_path );
-		}
+		$hash = rmfa_get_media_protected_file_hash( $attachment_id ) ?? basename( (string) wp_parse_url( $old_media_url, PHP_URL_PATH ) );
 
-			// Build protected size URLs from the constant path + meta hash.
-		if ( ! empty( $new_media_metadata['sizes'] ) ) {
-			foreach ( $new_media_metadata['sizes'] as $size_info ) {
-				$old_size_url              = home_url(
-					'/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_PATH . '/' . $old_hash
-					. '-' . $size_info['width'] . 'x' . $size_info['height']
-				);
-				$new_size_url              = home_url( str_replace( basename( $new_path ), $size_info['file'], $new_path ) );
-				$urls_map[ $old_size_url ] = $new_size_url;
+		$protected_url  = home_url( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_PATH . '/' . $hash );
+		$full_size_url  = explode( '?', $new_media_url )[0];
+		$directory      = dirname( (string) get_attached_file( $attachment_id ) );
+		$outdated_sizes = $this->get_outdated_sizes( $attachment_id, $new_media_metadata );
+		$urls_map       = array( $protected_url => $full_size_url );
+
+		foreach ( (array) ( $new_media_metadata['sizes'] ?? array() ) as $size => $size_info ) {
+			$protected_size_url = $protected_url . '-' . $size_info['width'] . 'x' . $size_info['height'];
+
+			if ( ! isset( $outdated_sizes[ $size ] ) && Filesystem::exists( $directory . '/' . $size_info['file'] ) ) {
+				$urls_map[ $protected_size_url ] = dirname( $full_size_url ) . '/' . $size_info['file'];
 			}
+
+			$urls_map[ $protected_size_url ] ??= $full_size_url;
 		}
 
-		// Full-size mapping.
-		$urls_map[ home_url( $old_path ) ] = home_url( $new_path );
+		// The protected URL ends with dimensions if the name of the image does.
+		$protected_url              = dirname( $protected_url ) . '/' . basename( explode( '?', $old_media_url )[0] );
+		$urls_map[ $protected_url ] = $full_size_url;
 
-		return $this->restore_exact_urls( $attachment_id, $urls_map, explode( '?', $new_media_url )[0] );
+		return $this->restore_exact_urls( $attachment_id, $urls_map, $protected_url );
 	}
 
 	/**
@@ -347,21 +340,55 @@ class AttachmentsFileManager {
 	 *
 	 * @param int                  $attachment_id The attachment ID.
 	 * @param array<string,string> $urls_map      The public URLs, keyed by protected URL.
-	 * @param string               $full_size_url The public URL of the full size file.
+	 * @param string               $protected_url The protected URL of the full size file.
 	 *
 	 * @return array<string,string> The URLs map.
 	 */
-	private function restore_exact_urls( int $attachment_id, array $urls_map, string $full_size_url ): array {
-		$directory = dirname( (string) get_attached_file( $attachment_id ) );
+	private function restore_exact_urls( int $attachment_id, array $urls_map, string $protected_url ): array {
+		$directory       = dirname( (string) get_attached_file( $attachment_id ) );
+		$full_size_url   = $urls_map[ $protected_url ];
+		$restricted_urls = $this->get_restricted_urls_map( $attachment_id );
+		$site_args       = $this->get_stored_query_args( $restricted_urls );
+		$old_full_size   = array_filter( $restricted_urls, static fn( string $url ): bool => str_ends_with( $url, '/' . basename( $protected_url ) . $site_args ) );
+		$is_edited       = basename( explode( '?', (string) array_key_first( $old_full_size ) )[0] ) !== basename( $full_size_url );
 
-		foreach ( $this->get_restricted_urls_map( $attachment_id ) as $public_url => $protected_url ) {
-			if ( basename( $urls_map[ $protected_url ] ?? $public_url ) === basename( $public_url ) ) {
+		foreach ( $restricted_urls as $public_url => $restricted_url ) {
+			$public_url = explode( '?', $public_url )[0];
+			$plain_url  = str_replace( $site_args, '', $restricted_url );
+			$new_url    = $urls_map[ $plain_url ] ?? $full_size_url;
+			$is_exact   = ! $is_edited || str_contains( $plain_url, '?version=' );
+
+			if ( basename( $new_url ) === basename( $public_url ) || ( $is_exact && $new_url === $full_size_url ) ) {
 				// WordPress can lose track of a file while the image is restricted. That file stays protected.
-				$urls_map[ $protected_url ] = Filesystem::exists( $directory . '/' . basename( $public_url ) ) ? $public_url : $full_size_url;
+				$new_url = Filesystem::exists( $directory . '/' . basename( $public_url ) ) ? $public_url : $full_size_url;
+			}
+
+			$urls_map[ $plain_url ] = $new_url;
+
+			if ( $plain_url . $site_args !== $restricted_url ) {
+				$urls_map[ $restricted_url ] = $new_url;
 			}
 		}
 
 		return $urls_map;
+	}
+
+	/**
+	 * Get the query args a site adds to attachment URLs, which older versions stored in the URLs map.
+	 *
+	 * They follow the hash in every protected URL of that map, even before the dimensions of a size. The full size URL is the last one.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param array<string,string> $restricted_urls The protected URLs, keyed by public URL.
+	 *
+	 * @return string The query args, including the question mark. Empty if there are none.
+	 */
+	private function get_stored_query_args( array $restricted_urls ): string {
+		$public_url = (string) array_key_last( $restricted_urls );
+
+		return str_contains( $public_url, '?' ) ? (string) strstr( $restricted_urls[ $public_url ], '?' ) : '';
 	}
 
 	/**
@@ -416,6 +443,105 @@ class AttachmentsFileManager {
 		unset( $suffixes[''] );
 
 		return $suffixes;
+	}
+
+	/**
+	 * Get the sizes that still show the image from before an edit.
+	 *
+	 * WordPress keeps a size in the metadata when the edited image is too small for it.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int          $attachment_id The attachment ID.
+	 * @param array<mixed> $metadata      The unfiltered attachment metadata.
+	 *
+	 * @return array<mixed> The outdated entries of the sizes in the metadata.
+	 */
+	public function get_outdated_sizes( int $attachment_id, array $metadata ): array {
+		$sizes = array_filter( (array) ( $metadata['sizes'] ?? array() ), static fn( $size_info ): bool => is_string( $size_info['file'] ?? null ) );
+		$edits = array_map( fn( array $size_info ): string => $this->get_edit_suffix( $size_info['file'] ), $sizes );
+
+		if ( array() === $sizes ) {
+			return array();
+		}
+
+		$current_edit = $this->get_current_edit( $attachment_id, $metadata, $edits );
+
+		// A thumbnail that could have been made again was edited or kept on its own.
+		return array_filter(
+			$sizes,
+			fn( $size ): bool => $edits[ $size ] !== $current_edit && ! ( 'thumbnail' === $size && $this->can_make_sizes( $metadata, array( 'thumbnail' ) ) ),
+			ARRAY_FILTER_USE_KEY
+		);
+	}
+
+	/**
+	 * Get the edit that made the sizes which show the current image.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int                  $attachment_id The attachment ID.
+	 * @param array<mixed>         $metadata      The unfiltered attachment metadata.
+	 * @param array<string,string> $edits         The edit suffixes of the sizes, keyed by size.
+	 *
+	 * @return string The edit suffix.
+	 */
+	private function get_current_edit( int $attachment_id, array $metadata, array $edits ): string {
+		$last_edit = $this->get_edit_suffix( basename( (string) get_attached_file( $attachment_id ) ) );
+
+		// WordPress only makes and restores registered sizes.
+		$edits = array_intersect_key( $edits, array_flip( get_intermediate_image_sizes() ) );
+
+		if ( '' === $last_edit || in_array( $last_edit, $edits, true ) ) {
+			return $last_edit;
+		}
+
+		// The last edit made no sizes. Scaling never does, and a crop can be too small for them, but only a crop makes backups of the sizes.
+		$main_edits   = array_diff_key( $edits, array( 'thumbnail' => '' ) );
+		$sizes_edit   = max( array( '', ...array_values( $main_edits ) ) );
+		$size_files   = array_column( array_intersect_key( $metadata['sizes'], array_intersect( $edits, array( $sizes_edit ) ) ), 'file' );
+		$backup_files = array_column( (array) get_post_meta( $attachment_id, '_wp_attachment_backup_sizes', true ), 'file' );
+		$main_sizes   = array_diff( get_intermediate_image_sizes(), array( 'thumbnail' ) );
+		$is_too_small = ! $this->can_make_sizes( $metadata, $main_sizes ) && ( array() === $size_files || array() !== array_intersect( $size_files, $backup_files ) );
+
+		return $is_too_small ? $last_edit : $sizes_edit;
+	}
+
+	/**
+	 * Check if WordPress can make any of the given sizes from the current image.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param array<mixed>  $metadata The attachment metadata.
+	 * @param array<string> $sizes    The names of the sizes.
+	 *
+	 * @return bool True if the image is large enough for one of the sizes, false otherwise.
+	 */
+	private function can_make_sizes( array $metadata, array $sizes ): bool {
+		foreach ( array_intersect_key( wp_get_registered_image_subsizes(), array_flip( $sizes ) ) as $size ) {
+			if ( false !== image_resize_dimensions( (int) ( $metadata['width'] ?? 0 ), (int) ( $metadata['height'] ?? 0 ), $size['width'], $size['height'], $size['crop'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	/**
+	 * Get the suffix WordPress gives the files of an edited image.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param string $file_name The file name.
+	 *
+	 * @return string The suffix, or an empty string if the file is not from an edit.
+	 */
+	private function get_edit_suffix( string $file_name ): string {
+		return 1 === preg_match( '/.*(-e\d{13})[-.]/', $file_name, $matches ) ? $matches[1] : '';
 	}
 
 	/**
@@ -677,84 +803,180 @@ class AttachmentsFileManager {
 	 * @since   1.0.0
 	 * @version 1.0.0
 	 *
-	 * @param int                       $attachment_id        The attachment ID.
-	 * @param string                    $file_path            The current file path.
-	 * @param string                    $original_file_path   The original file path.
-	 * @param array<mixed>              $metadata             The attachment metadata.
-	 * @param array<string,string>|null $original_sizes_paths The original sizes paths.
+	 * @param int          $attachment_id      The attachment ID.
+	 * @param string       $file_path          The current file path.
+	 * @param string       $original_file_path The original file path.
+	 * @param array<mixed> $metadata           The attachment metadata.
 	 */
-	private function move_files_back_to_original_location( int $attachment_id, string $file_path, string $original_file_path, array $metadata, ?array $original_sizes_paths ): void {
+	private function move_files_back_to_original_location( int $attachment_id, string $file_path, string $original_file_path, array $metadata ): void {
+		$misplaced_size_files = $this->find_misplaced_size_files( $attachment_id, $file_path, $this->get_companion_file_names( $attachment_id, $metadata ) );
+
 		// Move the main file back to its original location
 		if ( Filesystem::exists( $file_path ) ) {
 			wp_mkdir_p( dirname( $original_file_path ) );
 			Filesystem::move( $file_path, $original_file_path );
 			update_attached_file( $attachment_id, $original_file_path );
+		} elseif ( $this->is_left_in_public_folder( $attachment_id, $original_file_path ) ) {
+			update_attached_file( $attachment_id, $original_file_path );
 		}
 
 		$this->move_companion_files( $attachment_id, $file_path, dirname( $original_file_path ), $metadata );
 
-		$upload_dir    = wp_upload_dir();
-		$protected_dir = $upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR;
-
-		$relative_path = str_replace(
-			$upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/',
-			'',
-			$file_path
-		);
-		$relative_dir  = dirname( $relative_path );
-
-		// Handle flat structure
-		$protected_base_path = '.' === $relative_dir ?
-			$upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR :
-			$upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' . $relative_dir;
-
-		// Move size variations back that older versions stored elsewhere in the protected directory
-		if ( ! empty( $metadata['sizes'] ) && is_array( $original_sizes_paths ) ) {
-			foreach ( $metadata['sizes'] as $size => $size_info ) {
-				if ( Filesystem::exists( dirname( $original_file_path ) . '/' . $size_info['file'] ) ) {
-					continue;
-				}
-				$this->move_size_variation_back( $size_info, $protected_base_path, $protected_dir, $relative_dir, $original_sizes_paths, $size );
-			}
+		foreach ( $misplaced_size_files as $size_file ) {
+			wp_mkdir_p( dirname( $original_file_path ) );
+			Filesystem::move( $size_file, dirname( $original_file_path ) . '/' . basename( $size_file ) );
 		}
 	}
 
 	/**
-	 * Move size variation back to original location.
+	 * Protect the files of a restored image, because older versions left the originals of edited images in the public folder.
 	 *
-	 * @since   1.0.0
-	 * @version 1.0.0
+	 * @since   1.5.2
+	 * @version 1.5.2
 	 *
-	 * @param array<mixed>         $size_info           The size information.
-	 * @param string               $protected_base_path The protected base path.
-	 * @param string               $protected_dir       The protected directory.
-	 * @param string               $relative_dir        The relative directory.
-	 * @param array<string,string> $original_sizes_paths The original sizes paths.
-	 * @param string               $size                The size.
+	 * @param int          $attachment_id The attachment ID.
+	 * @param array<mixed> $metadata      The metadata of the restored image.
+	 *
+	 * @return void
 	 */
-	private function move_size_variation_back( array $size_info, string $protected_base_path, string $protected_dir, string $relative_dir, array $original_sizes_paths, string $size ): void {
-		// Try all possible locations
-		$possible_locations = array(
-			// New structured path
-			$protected_base_path . '/' . $size_info['file'],
-			// Old flat structure
-			$protected_dir . '/' . $size_info['file'],
-			// Just year structure
-			$protected_dir . '/' . substr( $relative_dir, 0, 4 ) . '/' . $size_info['file'],
-		);
+	public function protect_restored_files( int $attachment_id, array $metadata ): void {
+		$file_path     = (string) get_attached_file( $attachment_id );
+		$public_folder = dirname( (string) get_post_meta( $attachment_id, '_original_file_path', true ) );
 
-		$protected_size_file = null;
-		foreach ( $possible_locations as $location ) {
-			if ( Filesystem::exists( $location ) ) {
-				$protected_size_file = $location;
-				break;
+		if ( ! rmfa_is_media_restricted( $attachment_id ) || Filesystem::exists( $file_path ) ) {
+			return;
+		}
+
+		if ( ! $this->is_left_in_public_folder( $attachment_id, $public_folder . '/' . basename( $file_path ) ) ) {
+			return;
+		}
+
+		$restricted_urls = $this->get_restricted_urls_map( $attachment_id );
+		$public_url      = dirname( explode( '?', (string) array_key_last( $restricted_urls ) )[0] );
+		$protected_url   = home_url( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_PATH . '/' . rmfa_get_media_protected_file_hash( $attachment_id ) );
+		$link_suffixes   = $this->get_companion_link_suffixes( $attachment_id, $metadata );
+		$urls_map        = array();
+
+		foreach ( $this->get_companion_file_names( $attachment_id, $metadata ) as $name ) {
+			$public_path = $public_folder . '/' . $name;
+
+			if ( $this->is_left_in_public_folder( $attachment_id, $public_path ) && Filesystem::move( $public_path, dirname( $file_path ) . '/' . $name ) ) {
+				$urls_map[ $public_url . '/' . $name ] = $protected_url . ( $link_suffixes[ $name ] ?? '' );
 			}
 		}
 
-		if ( null !== $protected_size_file && isset( $original_sizes_paths[ $size ] ) ) {
-			wp_mkdir_p( dirname( $original_sizes_paths[ $size ] ) );
-			Filesystem::move( $protected_size_file, $original_sizes_paths[ $size ] );
+		if ( array() !== $restricted_urls ) {
+			update_post_meta( $attachment_id, '_restricted_file_urls_map', $urls_map + $restricted_urls );
+
+			// Saving a post removes embeds if the user may not write them.
+			$this->update_urls_in_posts( $attachment_id, $urls_map, current_user_can( 'unfiltered_html' ) );
 		}
+	}
+
+	/**
+	 * Check if a file of a restricted attachment is still in the public folder.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int    $attachment_id The attachment ID.
+	 * @param string $file_path     The path of the file in the public folder.
+	 *
+	 * @return bool True if the file exists and does not belong to another attachment.
+	 */
+	private function is_left_in_public_folder( int $attachment_id, string $file_path ): bool {
+		return Filesystem::exists( $file_path ) && ! $this->is_file_of_another_attachment( $attachment_id, dirname( $file_path ), basename( $file_path ) );
+	}
+
+	/**
+	 * Find size files of an attachment that older versions stored in another folder of the protected directory.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int           $attachment_id The attachment ID.
+	 * @param string        $file_path     The path of the protected main file.
+	 * @param array<string> $names         The names of the attachment's files.
+	 *
+	 * @return array<string> The file paths.
+	 */
+	public function find_misplaced_size_files( int $attachment_id, string $file_path, array $names ): array {
+		$protected_dir = wp_upload_dir()['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR;
+		$year          = substr( dirname( str_replace( $protected_dir . '/', '', $file_path ) ), 0, 4 );
+		$folders       = array_diff( array( $protected_dir, $protected_dir . '/' . $year ), array( dirname( $file_path ), $protected_dir . '/.' ) );
+		$size_files    = array();
+
+		foreach ( (array) preg_grep( '/-(\d+x\d+|pdf(-\d+)?)\.[^.]+$/', array_unique( $names ) ) as $name ) {
+			foreach ( $folders as $folder ) {
+				if ( Filesystem::exists( $folder . '/' . $name ) && ! $this->is_file_of_another_attachment( $attachment_id, $folder, (string) $name ) ) {
+					$size_files[] = $folder . '/' . $name;
+				}
+			}
+		}
+
+		return $size_files;
+	}
+
+	/**
+	 * Check if a file can belong to another attachment.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int    $attachment_id The attachment ID.
+	 * @param string $folder        The path of the folder.
+	 * @param string $name          The file name.
+	 *
+	 * @return bool True if another attachment has a file of that name in the folder, or nowhere else.
+	 */
+	private function is_file_of_another_attachment( int $attachment_id, string $folder, string $name ): bool {
+		global $wpdb;
+
+		$like_name = $wpdb->esc_like( $name );
+
+		$other_attachment_ids = $wpdb->get_col(
+			$wpdb->prepare(
+				"SELECT DISTINCT main_file.post_id FROM {$wpdb->postmeta} main_file
+			 LEFT JOIN {$wpdb->postmeta} other_files
+			   ON other_files.post_id = main_file.post_id
+			   AND other_files.meta_key IN ( '_wp_attachment_metadata', '_wp_attachment_backup_sizes', '_original_sizes_paths' )
+			 WHERE main_file.meta_key = '_wp_attached_file'
+			   AND main_file.post_id <> %d
+			   AND main_file.meta_value LIKE %s
+			   AND ( main_file.meta_value = %s OR main_file.meta_value LIKE %s OR other_files.meta_value LIKE %s OR other_files.meta_value LIKE %s )",
+				$attachment_id,
+				'%' . $wpdb->esc_like( ltrim( _wp_relative_upload_path( $folder ) . '/', '/' ) ) . '%',
+				$name,
+				'%/' . $like_name,
+				'%"' . $like_name . '"%',
+				'%/' . $like_name . '"%'
+			)
+		);
+
+		$is_protected_folder = str_contains( $folder . '/', '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' );
+
+		foreach ( array_map( 'intval', $other_attachment_ids ) as $other_attachment_id ) {
+			$other_file   = (string) get_attached_file( $other_attachment_id );
+			$other_folder = dirname( $other_file );
+
+			// Older versions only stored files in other folders of the protected directory.
+			if ( ! $is_protected_folder && str_replace( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR, '', $other_folder ) !== $folder ) {
+				continue;
+			}
+
+			// The query also finds other mentions of the name, for example in the parent image of a crop.
+			$other_names = array_merge(
+				array( $other_file ),
+				$this->get_companion_file_names( $other_attachment_id, (array) wp_get_attachment_metadata( $other_attachment_id, true ) ),
+				array_filter( (array) get_post_meta( $other_attachment_id, '_original_sizes_paths', true ), 'is_string' )
+			);
+
+			if ( in_array( $name, array_map( 'wp_basename', $other_names ), true ) && ( $other_folder === $folder || ! Filesystem::exists( $other_folder . '/' . $name ) ) ) {
+				return true;
+			}
+		}
+
+		return false;
 	}
 
 	/**

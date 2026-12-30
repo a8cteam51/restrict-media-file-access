@@ -447,9 +447,10 @@ class AttachmentsProtector {
 	 * @return string|null The file path, or null if the attachment has no such size.
 	 */
 	private function find_size_file_in_metadata( int $attachment_id, string $directory, string $size_suffix ): ?string {
-		$metadata = wp_get_attachment_metadata( $attachment_id, true );
+		$metadata       = (array) wp_get_attachment_metadata( $attachment_id, true );
+		$outdated_sizes = ( new AttachmentsFileManager() )->get_outdated_sizes( $attachment_id, $metadata );
 
-		foreach ( (array) ( $metadata['sizes'] ?? array() ) as $size_info ) {
+		foreach ( array_diff_key( (array) ( $metadata['sizes'] ?? array() ), $outdated_sizes ) as $size_info ) {
 			if ( empty( $size_info['file'] ) || '-' . ( $size_info['width'] ?? '' ) . 'x' . ( $size_info['height'] ?? '' ) !== $size_suffix ) {
 				continue;
 			}

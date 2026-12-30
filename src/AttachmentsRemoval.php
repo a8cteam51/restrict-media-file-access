@@ -32,6 +32,59 @@ class AttachmentsRemoval {
 
 		// Handle attachment deletion
 		add_action( 'delete_attachment', array( $this, 'handle_attachment_deletion' ), 10, 1 );
+
+		// WordPress reads the metadata between these two hooks
+		add_filter( 'pre_delete_attachment', array( $this, 'start_using_real_folder' ), PHP_INT_MAX );
+		add_action( 'delete_attachment', array( $this, 'stop_using_real_folder' ), 0 );
+	}
+
+	/**
+	 * Let WordPress see the real folder of a protected file while it reads what to delete.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param mixed $delete Whether to go forward with the deletion, null by default.
+	 *
+	 * @return mixed The unchanged value.
+	 */
+	public function start_using_real_folder( $delete ) {
+		if ( null === $delete ) {
+			add_filter( 'wp_get_attachment_metadata', array( $this, 'use_real_folder' ), 11, 2 );
+		}
+
+		return $delete;
+	}
+
+	/**
+	 * Hide the real folder of protected files again.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @return void
+	 */
+	public function stop_using_real_folder(): void {
+		remove_filter( 'wp_get_attachment_metadata', array( $this, 'use_real_folder' ), 11 );
+	}
+
+	/**
+	 * Put the real folder of a protected file in the metadata, because WordPress deletes pre-edit versions from there.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param array<mixed>|false $data          Array of metadata, or false if not found.
+	 * @param int                $attachment_id Attachment post ID.
+	 *
+	 * @return array<mixed>|false The metadata with the real file path.
+	 */
+	public function use_real_folder( $data, int $attachment_id ) {
+		if ( is_array( $data ) && rmfa_is_media_restricted( $attachment_id ) ) {
+			$data['file'] = _wp_relative_upload_path( (string) get_attached_file( $attachment_id ) );
+		}
+
+		return $data;
 	}
 
 	/**
@@ -76,9 +129,6 @@ class AttachmentsRemoval {
 	 * @return void
 	 */
 	private function delete_protected_files( int $attachment_id ): void {
-		$upload_dir    = wp_upload_dir();
-		$protected_dir = $upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR;
-
 		// Get file path and metadata
 		$file_path = get_attached_file( $attachment_id );
 
@@ -100,93 +150,42 @@ class AttachmentsRemoval {
 		// Older versions let the image editor overwrite the size names in the metadata.
 		$original_sizes_paths = array_filter( (array) get_post_meta( $attachment_id, '_original_sizes_paths', true ), 'is_string' );
 
-		$names = array_merge(
-			( new AttachmentsFileManager() )->get_companion_file_names( $attachment_id, $metadata ),
+		$file_manager = new AttachmentsFileManager();
+		$directory    = dirname( $file_path );
+		$names        = array_merge(
+			$file_manager->get_companion_file_names( $attachment_id, $metadata ),
 			array_map( 'wp_basename', $original_sizes_paths )
 		);
 
-		foreach ( array_diff( $names, array( '' ) ) as $name ) {
-			$companion_path = dirname( $file_path ) . '/' . $name;
+		$companion_paths = array_map( static fn( string $name ): string => $directory . '/' . $name, array_diff( $names, array( '' ) ) );
+		$misplaced_paths = $file_manager->find_misplaced_size_files( $attachment_id, $file_path, $names );
 
-			if ( Filesystem::exists( $companion_path ) ) {
-				Filesystem::delete( $companion_path );
+		foreach ( array_merge( $companion_paths, $misplaced_paths ) as $path ) {
+			if ( Filesystem::exists( $path ) ) {
+				Filesystem::delete( $path );
 			}
 		}
 
-		$this->delete_size_variations( $file_path, $metadata, $protected_dir );
-	}
-
-	/**
-	 * Delete size variations.
-	 *
-	 * @since   1.0.0
-	 * @version 1.0.0
-	 *
-	 * @param string       $file_path      The file path.
-	 * @param array<mixed> $metadata       The attachment metadata.
-	 * @param string       $protected_dir  The protected directory.
-	 *
-	 * @return void
-	 */
-	private function delete_size_variations( string $file_path, array $metadata, string $protected_dir ): void {
-		if ( empty( $metadata['sizes'] ) ) {
-			return;
-		}
-
-		$upload_dir    = wp_upload_dir();
-		$relative_path = str_replace(
-			$upload_dir['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/',
-			'',
-			$file_path
-		);
-		$relative_dir  = dirname( $relative_path );
-
-		// Handle flat structure
-		$protected_base_path = '.' === $relative_dir ?
-			$protected_dir :
-			$protected_dir . '/' . $relative_dir;
-
-		foreach ( $metadata['sizes'] as $size_info ) {
-			$this->delete_size_variation( $size_info, $protected_base_path, $protected_dir, $relative_dir );
-		}
-
-		// Clean up empty directories
-		if ( '.' !== $relative_dir ) {
-			$dir_to_check = $protected_dir . '/' . $relative_dir;
-			if ( Filesystem::exists( $dir_to_check ) && $this->is_directory_empty( $dir_to_check ) ) {
-				Filesystem::delete_recursive( $dir_to_check );
-			}
+		if ( ! empty( $metadata['sizes'] ) ) {
+			$this->delete_empty_directory( $directory );
 		}
 	}
 
 	/**
-	 * Delete size variation.
+	 * Delete a folder of the protected directory if it is empty.
 	 *
-	 * @since   1.0.0
-	 * @version 1.0.0
+	 * @since   1.5.2
+	 * @version 1.5.2
 	 *
-	 * @param array<mixed> $size_info          The size information.
-	 * @param string       $protected_base_path The protected base path.
-	 * @param string       $protected_dir      The protected directory.
-	 * @param string       $relative_dir       The relative directory.
+	 * @param string $directory The directory path.
 	 *
 	 * @return void
 	 */
-	private function delete_size_variation( array $size_info, string $protected_base_path, string $protected_dir, string $relative_dir ): void {
-		// Try all possible locations
-		$possible_locations = array(
-			// New structured path
-			$protected_base_path . '/' . $size_info['file'],
-			// Old flat structure
-			$protected_dir . '/' . $size_info['file'],
-			// Just year structure
-			$protected_dir . '/' . substr( $relative_dir, 0, 4 ) . '/' . $size_info['file'],
-		);
+	private function delete_empty_directory( string $directory ): void {
+		$protected_dir = wp_upload_dir()['basedir'] . '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR;
 
-		foreach ( $possible_locations as $size_file ) {
-			if ( Filesystem::exists( $size_file ) ) {
-				Filesystem::delete( $size_file );
-			}
+		if ( str_starts_with( $directory, $protected_dir . '/' ) && Filesystem::exists( $directory ) && $this->is_directory_empty( $directory ) ) {
+			Filesystem::delete_recursive( $directory );
 		}
 	}
 

@@ -132,10 +132,13 @@ class Attachments {
 		remove_filter( 'wp_get_attachment_metadata', $modify_metadata );
 		add_filter(
 			'wp_update_attachment_metadata',
-			static function ( $data ) use ( $modify_metadata ) {
+			static function ( $data, int $attachment_id ) use ( $modify_metadata ) {
 				add_filter( 'wp_get_attachment_metadata', $modify_metadata, 10, 2 );
+				( new AttachmentsFileManager() )->protect_restored_files( $attachment_id, (array) $data );
 				return $data;
-			}
+			},
+			10,
+			2
 		);
 	}
 

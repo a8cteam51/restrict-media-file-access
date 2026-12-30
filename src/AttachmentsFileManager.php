@@ -116,6 +116,8 @@ class AttachmentsFileManager {
 			wp_mkdir_p( $new_protected_dir );
 		}
 
+		( new ProtectedDirectory() )->guard();
+
 		// Get all sizes of the attachment
 		$metadata = wp_get_attachment_metadata( $attachment_id, true );
 

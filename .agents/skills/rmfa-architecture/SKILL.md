@@ -22,7 +22,7 @@ Use this skill when:
 5. Loads Composer autoloader from `vendor/autoload.php`.
 6. Validates requirements (PHP 8.3+, WP 6.4+) via `restrict_media_file_access_validate_requirements()`.
 7. If requirements pass: requires `functions.php` (plugin instance getter, includes loader, logger) and hooks `plugins_loaded` → `Plugin::get_instance()->maybe_initialize()`.
-8. Activation hook: creates `.protected` directory, schedules initial setup cron, sets transient to flush rewrite rules.
+8. Activation hook: creates `.protected` directory with its deny rule (`ProtectedDirectory::guard()`), schedules initial setup cron, sets transient to flush rewrite rules.
 
 ## Service Pattern
 
@@ -55,6 +55,8 @@ $this->services = array(
 | `self-update` | `SelfUpdate` | GitHub-hosted auto-updates via `update_plugins_github.com` filter. |
 | `cron` | `Cron` | Initial setup cron job (`rmfa_run_initial_setup`). |
 | `settings` | `Settings` | Admin settings on Media Settings page, asset enqueuing. |
+| `protected-directory` | `ProtectedDirectory` | Writes the deny rule into `.protected`. |
+| `site-health` | `SiteHealth` | Site Health test for direct access to `.protected`. |
 | `attachments-protector` | `AttachmentsProtector` | Handles `template_redirect` to serve/block protected files. |
 | `jetpack-compatibility` | `JetpackCompatibility` | Skips Jetpack Photon for restricted images. |
 | `attachments` | `Attachments` | Modifies attachment URLs, metadata, srcset, image attributes. |
@@ -74,10 +76,11 @@ All routes registered under `restrict-media-file-access/v1`:
 |--------|----------|---------|-------------|
 | POST/PUT/PATCH | `/media/{file_id}/restrict` | `RestApi::restrict_file()` | Restrict or unrestrict a file. |
 | GET | `/media/{file_id}/status` | `RestApi::get_file_status()` | Get restriction status, URL, metadata. |
+| GET | `/site-health/protected-directory` | `SiteHealth::run_test()` | Run the Site Health test. |
 
 ### Permission Callback
 
-All endpoints require `upload_files` capability AND `edit_post` for the specific file ID.
+The `/media/{file_id}` endpoints require `upload_files` capability AND `edit_post` for the specific file ID. The Site Health endpoint requires `view_site_health_checks`.
 
 ### Request Parameters (restrict endpoint)
 

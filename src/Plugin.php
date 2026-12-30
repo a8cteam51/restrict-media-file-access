@@ -97,6 +97,8 @@ class Plugin {
 			'self-update'           => new SelfUpdate(),
 			'cron'                  => new Cron(),
 			'settings'              => new Settings(),
+			'protected-directory'   => new ProtectedDirectory(),
+			'site-health'           => new SiteHealth(),
 			'attachments-protector' => new AttachmentsProtector(),
 			'jetpack-compatibility' => new JetpackCompatibility(),
 			'attachments'           => new Attachments(),

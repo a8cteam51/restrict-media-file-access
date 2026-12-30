@@ -162,7 +162,7 @@ class RestrictedFilesTest extends WPTestCase {
 	public function test_image_edited_while_restricted_keeps_its_new_name(): void {
 		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['plain'] );
 		$url           = wp_upload_dir()['url'];
-		$post_id       = self::factory()->post->create( array( 'post_content' => "<img src=\"$url/photo.jpg\" /><img src=\"$url/photo-300x200.jpg\" />" ) );
+		$post_id       = self::factory()->post->create( array( 'post_content' => "<img src=\"$url/photo.jpg\"><img src=\"$url/photo-300x200.jpg\">" ) );
 		rmfa_set_file_as_protected( $attachment_id );
 
 		file_put_contents( $this->uploads . '/.protected/2026/01/photo-e1.jpg', 'edited' );
@@ -182,7 +182,7 @@ class RestrictedFilesTest extends WPTestCase {
 		$this->assertSame( $this->uploads . '/2026/01/photo-e1.jpg', get_attached_file( $attachment_id ) );
 		$this->assertStringEqualsFile( $this->uploads . '/2026/01/photo-e1.jpg', 'edited' );
 		$this->assertStringEqualsFile( $this->uploads . '/2026/01/photo.jpg', 'photo.jpg' );
-		$this->assertSame( "<img src=\"$url/photo-e1.jpg\" /><img src=\"$url/photo-300x200.jpg\" />", get_post( $post_id )->post_content );
+		$this->assertSame( "<img src=\"$url/photo-e1.jpg\"><img src=\"$url/photo-300x200.jpg\">", get_post( $post_id )->post_content );
 		$this->assertContains( 'photo-300x200.jpg', $this->list_files( '/2026/01' ) );
 	}
 
@@ -246,7 +246,7 @@ class RestrictedFilesTest extends WPTestCase {
 	public function test_links_are_exact_after_a_round_trip_on_sites_that_change_urls( string $hook, callable $filter ): void {
 		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['scaled'] );
 		$url           = wp_upload_dir()['url'];
-		$content       = "<img src=\"$url/photo-scaled.jpg\" /><img src=\"$url/photo-300x200.jpg\" /><img src=\"$url/photo.jpg\" />";
+		$content       = "<img src=\"$url/photo-scaled.jpg\"><img src=\"$url/photo-300x200.jpg\"><img src=\"$url/photo.jpg\">";
 		$post_id       = self::factory()->post->create( array( 'post_content' => $content ) );
 		add_filter( $hook, $filter );
 
@@ -254,7 +254,7 @@ class RestrictedFilesTest extends WPTestCase {
 		clean_post_cache( $post_id );
 		$protected_url = home_url( '/protected-files/' ) . rmfa_get_media_protected_file_hash( $attachment_id );
 		$this->assertSame(
-			"<img src=\"$protected_url\" /><img src=\"$protected_url-300x200\" /><img src=\"$protected_url?version=original_image\" />",
+			"<img src=\"$protected_url\"><img src=\"$protected_url-300x200\"><img src=\"$protected_url?version=original_image\">",
 			get_post( $post_id )->post_content
 		);
 
@@ -273,7 +273,7 @@ class RestrictedFilesTest extends WPTestCase {
 	public function test_file_that_leaves_the_metadata_while_restricted_stays_protected(): void {
 		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['webp'] );
 		$url           = wp_upload_dir()['url'];
-		$post_id       = self::factory()->post->create( array( 'post_content' => "<a href=\"$url/photo.heic\">a</a><img src=\"$url/photo-300x200.webp\" />" ) );
+		$post_id       = self::factory()->post->create( array( 'post_content' => "<a href=\"$url/photo.heic\">a</a><img src=\"$url/photo-300x200.webp\">" ) );
 		rmfa_set_file_as_protected( $attachment_id );
 
 		$metadata = wp_get_attachment_metadata( $attachment_id, true );
@@ -282,7 +282,7 @@ class RestrictedFilesTest extends WPTestCase {
 		rmfa_set_file_as_unprotected( $attachment_id );
 		clean_post_cache( $post_id );
 
-		$this->assertSame( "<a href=\"$url/photo-scaled.webp\">a</a><img src=\"$url/photo-scaled.webp\" />", get_post( $post_id )->post_content );
+		$this->assertSame( "<a href=\"$url/photo-scaled.webp\">a</a><img src=\"$url/photo-scaled.webp\">", get_post( $post_id )->post_content );
 		$this->assertSame( array( 'photo-scaled.webp', 'photo.png' ), $this->list_files( '/2026/01' ) );
 
 		rmfa_set_file_as_protected( $attachment_id );

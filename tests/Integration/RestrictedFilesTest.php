@@ -159,31 +159,85 @@ class RestrictedFilesTest extends WPTestCase {
 		);
 	}
 
-	public function test_image_edited_while_restricted_keeps_its_new_name(): void {
-		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['plain'] );
-		$url           = wp_upload_dir()['url'];
-		$post_id       = self::factory()->post->create( array( 'post_content' => "<img src=\"$url/photo.jpg\"><img src=\"$url/photo-300x200.jpg\">" ) );
+	/**
+	 * @dataProvider provide_image_edits
+	 */
+	public function test_image_edited_while_restricted_keeps_all_its_files( array $edits ): void {
+		require_once ABSPATH . 'wp-admin/includes/image.php';
+
+		$attachment_id = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo-450x300.jpg' ) );
+		imagejpeg( imagecreatetruecolor( 1200, 800 ), $this->uploads . '/2026/01/photo.jpg' );
+		$metadata                     = wp_generate_attachment_metadata( $attachment_id, $this->uploads . '/2026/01/photo.jpg' );
+		$metadata['sizes']['retired'] = array( 'file' => 'photo-450x300.jpg', 'width' => 450, 'height' => 300 );
+		wp_update_attachment_metadata( $attachment_id, $metadata );
+
+		$files   = $this->list_files( '/2026/01' );
+		$url     = wp_upload_dir()['url'];
+		$post_id = self::factory()->post->create( array( 'post_content' => "<img src=\"$url/photo.jpg\"><img src=\"$url/photo-450x300.jpg\">" ) );
+		$this->assertContains( 'photo-300x200.jpg', $files );
 		rmfa_set_file_as_protected( $attachment_id );
 
-		file_put_contents( $this->uploads . '/.protected/2026/01/photo-e1.jpg', 'edited' );
-		update_attached_file( $attachment_id, $this->uploads . '/.protected/2026/01/photo-e1.jpg' );
-		wp_update_attachment_metadata( $attachment_id, array( 'file' => '.protected/2026/01/photo-e1.jpg', 'width' => 800, 'height' => 800, 'sizes' => array() ) );
-		update_post_meta(
-			$attachment_id,
-			'_wp_attachment_backup_sizes',
-			array(
-				'full-orig'   => array( 'file' => 'photo.jpg', 'width' => 1200, 'height' => 800 ),
-				'medium-orig' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ),
-			)
-		);
+		foreach ( $edits as $edit ) {
+			$this->use_image_editor( $attachment_id, $edit );
+		}
+		$name    = basename( get_attached_file( $attachment_id ) );
+		$on_disk = $this->list_files( '/.protected/2026/01' );
+		$hash    = rmfa_get_media_protected_file_hash( $attachment_id );
+		$this->assertStringStartsWith( $hash, wp_get_attachment_metadata( $attachment_id )['sizes']['medium']['file'] );
+		$this->assertStringNotContainsString( $hash, wp_json_encode( get_post_meta( $attachment_id, '_wp_attachment_metadata' ) ) );
+		$this->assertStringNotContainsString( $hash, wp_json_encode( get_post_meta( $attachment_id, '_wp_attachment_backup_sizes' ) ) );
+
 		rmfa_set_file_as_unprotected( $attachment_id );
 		clean_post_cache( $post_id );
+		$this->assertSame( $on_disk, $this->list_files( '/2026/01' ) );
+		$this->assertSame( array(), array_diff( $files, $on_disk ) );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+		$this->assertSame( $this->uploads . '/2026/01/' . $name, get_attached_file( $attachment_id ) );
+		$this->assertSame( "<img src=\"$url/$name\"><img src=\"$url/photo-450x300.jpg\">", get_post( $post_id )->post_content );
 
-		$this->assertSame( $this->uploads . '/2026/01/photo-e1.jpg', get_attached_file( $attachment_id ) );
-		$this->assertStringEqualsFile( $this->uploads . '/2026/01/photo-e1.jpg', 'edited' );
-		$this->assertStringEqualsFile( $this->uploads . '/2026/01/photo.jpg', 'photo.jpg' );
-		$this->assertSame( "<img src=\"$url/photo-e1.jpg\"><img src=\"$url/photo-300x200.jpg\">", get_post( $post_id )->post_content );
-		$this->assertContains( 'photo-300x200.jpg', $this->list_files( '/2026/01' ) );
+		rmfa_set_file_as_protected( $attachment_id );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		wp_delete_attachment( $attachment_id, true );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function provide_image_edits(): array {
+		$rotate  = array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' );
+		$scale   = array( 'do' => 'scale', 'fwidth' => 600, 'fheight' => 400 );
+		$restore = array( 'do' => 'restore' );
+
+		return array(
+			'rotated'              => array( array( $rotate ) ),
+			'scaled'               => array( array( $scale ) ),
+			'rotated twice'        => array( array( $rotate, $rotate ) ),
+			'rotated and restored' => array( array( $rotate, $restore ) ),
+			'scaled and rotated'   => array( array( $scale, $rotate ) ),
+		);
+	}
+
+	public function test_deleting_an_image_that_an_older_version_edited_removes_its_sizes(): void {
+		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['plain'] );
+		rmfa_set_file_as_protected( $attachment_id );
+		wp_update_attachment_metadata( $attachment_id, wp_get_attachment_metadata( $attachment_id ) );
+
+		wp_delete_attachment( $attachment_id, true );
+
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function test_original_that_is_only_found_by_its_name_is_moved_but_never_deleted(): void {
+		$files         = array( 'photo-scaled.jpg', 'photo.jpg' );
+		$attachment_id = $this->create_attachment( 'photo-scaled.jpg', array(), array(), $files );
+
+		rmfa_set_file_as_protected( $attachment_id );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+
+		rmfa_set_file_as_unprotected( $attachment_id );
+		$this->assertSame( $files, $this->list_files( '/2026/01' ) );
+
+		rmfa_set_file_as_protected( $attachment_id );
+		wp_delete_attachment( $attachment_id, true );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
 	}
 
 	public function test_parent_image_of_a_crop_is_left_alone(): void {
@@ -422,6 +476,19 @@ class RestrictedFilesTest extends WPTestCase {
 		}
 
 		return $attachment_id;
+	}
+
+	private function use_image_editor( int $attachment_id, array $edit ): void {
+		require_once ABSPATH . 'wp-admin/includes/image-edit.php';
+
+		$_POST    = $edit;
+		$_REQUEST = $edit;
+		$handler  = static fn() => 'restore' === $edit['do'] ? wp_restore_image( $attachment_id ) : wp_save_image( $attachment_id );
+		add_action( 'wp_ajax_image-editor', $handler, 1 );
+		do_action( 'wp_ajax_image-editor' );
+		remove_action( 'wp_ajax_image-editor', $handler, 1 );
+		$_POST    = array();
+		$_REQUEST = array();
 	}
 
 	private function resolve( int $attachment_id, string $size_suffix ): string {

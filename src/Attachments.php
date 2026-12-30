@@ -30,6 +30,9 @@ class Attachments {
 		add_filter( 'wp_get_attachment_url', array( $this, 'modify_attachment_url' ), 10, 2 );
 		add_filter( 'wp_get_attachment_metadata', array( $this, 'modify_attachment_metadata' ), 10, 2 );
 
+		// Before WordPress handles the request at priority 1
+		add_action( 'wp_ajax_image-editor', array( $this, 'keep_file_names_for_image_editor' ), 0 );
+
 		// Add filter for image srcset and sizes
 		add_filter( 'wp_calculate_image_srcset', array( $this, 'modify_image_srcset' ), 10, 5 );
 
@@ -105,6 +108,32 @@ class Attachments {
 		}
 
 		return $this->update_metadata_with_hash( $data, $file_hash, $attachment_id );
+	}
+
+	/**
+	 * Give the image editor the real file names until it has saved them, because it stores the metadata it reads.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @return void
+	 */
+	public function keep_file_names_for_image_editor(): void {
+		// phpcs:ignore WordPress.Security.NonceVerification.Missing
+		if ( ! in_array( $_POST['do'] ?? '', array( 'save', 'scale', 'restore' ), true ) ) {
+			return;
+		}
+
+		$modify_metadata = array( $this, 'modify_attachment_metadata' );
+
+		remove_filter( 'wp_get_attachment_metadata', $modify_metadata );
+		add_filter(
+			'wp_update_attachment_metadata',
+			static function ( $data ) use ( $modify_metadata ) {
+				add_filter( 'wp_get_attachment_metadata', $modify_metadata, 10, 2 );
+				return $data;
+			}
+		);
 	}
 
 	/**

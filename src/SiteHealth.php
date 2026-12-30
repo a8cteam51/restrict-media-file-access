@@ -191,7 +191,7 @@ class SiteHealth {
 	 * @param string $url      The URL to request.
 	 * @param string $contents The contents to look for.
 	 *
-	 * @return bool|null Whether the contents were returned, or null when the request failed.
+	 * @return bool|null Whether the contents were returned, or null when the request failed or was redirected.
 	 */
 	private function is_served( string $url, string $contents ): ?bool {
 		$headers = array( 'Cache-Control' => 'no-cache' );
@@ -205,10 +205,12 @@ class SiteHealth {
 		$response = wp_remote_get(
 			$url,
 			array(
-				'timeout'   => 10,
-				'headers'   => $headers,
+				'timeout'     => 10,
+				'headers'     => $headers,
+				// Another address could follow other rules, and WordPress would send it the same credentials.
+				'redirection' => 0,
 				// phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound
-				'sslverify' => apply_filters( 'https_local_ssl_verify', false, $url ),
+				'sslverify'   => apply_filters( 'https_local_ssl_verify', false, $url ),
 			)
 		);
 
@@ -216,7 +218,11 @@ class SiteHealth {
 			return null;
 		}
 
-		return str_contains( wp_remote_retrieve_body( $response ), $contents );
+		if ( str_contains( wp_remote_retrieve_body( $response ), $contents ) ) {
+			return true;
+		}
+
+		return 3 === intdiv( (int) wp_remote_retrieve_response_code( $response ), 100 ) ? null : false;
 	}
 
 	/**

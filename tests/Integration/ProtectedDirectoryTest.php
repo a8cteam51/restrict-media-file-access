@@ -61,6 +61,20 @@ class ProtectedDirectoryTest extends WPTestCase {
 		$this->assertArrayHasKey( 'rmfa_protected_directory', apply_filters( 'site_status_tests', array() )['async'] );
 	}
 
+	public function test_guard_waits_before_it_tries_again_after_a_failure(): void {
+		file_put_contents( $this->directory, 'a file where the folder should be' );
+		( new ProtectedDirectory() )->maybe_guard();
+		$this->assertFalse( get_option( '_rmfa_protected_dir_guarded' ) );
+
+		unlink( $this->directory );
+		( new ProtectedDirectory() )->maybe_guard();
+		$this->assertFileDoesNotExist( $this->directory );
+
+		delete_transient( '_rmfa_protected_dir_guard_retry' );
+		( new ProtectedDirectory() )->maybe_guard();
+		$this->assertFileExists( $this->directory . '/.htaccess' );
+	}
+
 	public function test_guard_keeps_an_existing_htaccess(): void {
 		wp_mkdir_p( $this->directory );
 		file_put_contents( $this->directory . '/.htaccess', "# custom\nRequire all denied\n" );
@@ -118,7 +132,7 @@ class ProtectedDirectoryTest extends WPTestCase {
 			return array(
 				'headers'  => array(),
 				'body'     => 'served' === $mode ? (string) file_get_contents( $path ) : 'Not found: ' . $url,
-				'response' => array( 'code' => 'served' === $mode ? 200 : 403 ),
+				'response' => array( 'code' => array( 'served' => 200, 'redirect' => 302 )[ $mode ] ?? 403 ),
 				'cookies'  => array(),
 			);
 		};
@@ -140,6 +154,8 @@ class ProtectedDirectoryTest extends WPTestCase {
 			'nothing in uploads can be requested' => array( 'refused', 'refused', 'recommended' ),
 			'all requests fail'                   => array( 'error', 'error', 'recommended' ),
 			'only the protected request fails'    => array( 'error', 'served', 'recommended' ),
+			'protected request is redirected'      => array( 'redirect', 'served', 'recommended' ),
+			'control request is redirected'        => array( 'refused', 'redirect', 'recommended' ),
 		);
 	}
 
@@ -157,12 +173,14 @@ class ProtectedDirectoryTest extends WPTestCase {
 		( new SiteHealth() )->run_test();
 		$this->assertNotEmpty( $requests->headers );
 		$this->assertCount( count( $requests->headers ), array_column( $requests->headers, 'Authorization' ) );
+		$this->assertSame( array( 0 ), array_unique( $requests->redirections ) );
 
 		add_filter( 'upload_dir', static fn( array $uploads ): array => array_merge( $uploads, array( 'baseurl' => 'https://cdn.example.com/uploads' ) ) );
 		$requests->headers = array();
 		( new SiteHealth() )->run_test();
 		$this->assertNotEmpty( $requests->headers );
 		$this->assertSame( array(), array_column( $requests->headers, 'Authorization' ) );
+		$this->assertSame( array( 0 ), array_unique( $requests->redirections ) );
 	}
 
 	public function test_site_health_route_is_limited_to_site_health_users(): void {
@@ -185,15 +203,16 @@ class ProtectedDirectoryTest extends WPTestCase {
 	 *
 	 * @param callable $is_served Whether the server returns the file for a URL.
 	 *
-	 * @return object The headers of every request made, in its "headers" property.
+	 * @return object The headers and redirect limits of every request made, in its "headers" and "redirections" properties.
 	 */
 	private function mock_requests( callable $is_served ): object {
-		$requests = (object) array( 'headers' => array() );
+		$requests = (object) array( 'headers' => array(), 'redirections' => array() );
 
 		add_filter(
 			'pre_http_request',
 			static function ( $response, array $args, string $url ) use ( $is_served, $requests ) {
-				$requests->headers[] = $args['headers'];
+				$requests->headers[]      = $args['headers'];
+				$requests->redirections[] = $args['redirection'];
 
 				$path = str_replace( wp_get_upload_dir()['baseurl'], wp_get_upload_dir()['basedir'], $url );
 

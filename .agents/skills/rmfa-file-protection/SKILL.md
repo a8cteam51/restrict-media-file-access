@@ -34,7 +34,7 @@ User clicks "Is restricted file" checkbox
   → AttachmentsFileManager::set_file_as_protected( $attachment_id )
     1. ensure_file_hash()           — Generate SHA-256 hash if not exists
     2. store_original_paths()       — Save original file + sizes paths to meta
-    3. move_files_to_protected_directory() — Move main file + all sizes + scaled originals
+    3. move_files_to_protected_directory() — Move main file + everything get_companion_file_names() lists (sizes, originals, pre-edit versions)
     4. update_metadata_for_protected_file() — Update _wp_attachment_metadata
     5. replace_file_urls()           — Update all posts containing this file
   → update_post_meta( '_restricted_file', '1' )
@@ -91,7 +91,9 @@ Stored in `_protected_file_hash` post meta. The hash is generated once when a fi
 2. `AttachmentsProtector::handle_protected_file()` picks up the `protected_file` query var on `template_redirect`.
 3. Extracts hash and optional size suffix from the URL.
 4. Looks up attachment ID via `rmfa_find_attachment_id_by_hash()`.
-5. Resolves the physical file path including size variations.
+5. Resolves the physical file path. Sizes are looked up in the metadata first, because the sizes of scaled, rotated and edited images are not named after the attached file, then by name.
+
+Links to the originals and pre-edit versions of an image get a `?version=` argument, for example `/protected-files/{hash}?version=original_image`. It does not change the file that is served. It only makes the link unique, so the exact public link can be restored from `_restricted_file_urls_map`.
 
 ### Attachment URL Modification
 

@@ -242,14 +242,14 @@ class Attachments {
 			return $attachment_id;
 		}
 
-		// Try metadata-based search
-		$attachment_id = $this->find_by_metadata_basename( $url_path );
+		// Try restricted file URLs map
+		$attachment_id = $this->find_by_restricted_urls_map( $url, $url_path, $upload_dir );
 		if ( 0 !== $attachment_id ) {
 			return $attachment_id;
 		}
 
-		// Try restricted file URLs map
-		$attachment_id = $this->find_by_restricted_urls_map( $url, $url_path, $upload_dir );
+		// Try metadata-based search
+		$attachment_id = $this->find_by_metadata_basename( $url_path );
 		if ( 0 !== $attachment_id ) {
 			return $attachment_id;
 		}
@@ -270,7 +270,7 @@ class Attachments {
 		$attachment_id = $wpdb->get_var(
 			$wpdb->prepare(
 				"SELECT post_id FROM {$wpdb->postmeta}
-			 WHERE meta_key = '_original_file_path'
+			 WHERE meta_key IN ( '_original_file_path', '_wp_attached_file' )
 			   AND meta_value = %s
 			 LIMIT 1",
 				$url_path
@@ -296,9 +296,9 @@ class Attachments {
 		$attachment_ids = $wpdb->get_col(
 			$wpdb->prepare(
 				"SELECT post_id FROM {$wpdb->postmeta}
-			 WHERE meta_key = '_wp_attachment_metadata'
+			 WHERE meta_key IN ( '_wp_attachment_metadata', '_wp_attachment_backup_sizes' )
 			   AND meta_value LIKE %s",
-				'%' . $wpdb->esc_like( $basename ) . '%'
+				'%"' . $wpdb->esc_like( $basename ) . '"%'
 			)
 		);
 
@@ -341,6 +341,11 @@ class Attachments {
 
 		if ( ! $attachment_id ) {
 			return 0;
+		}
+
+		$urls_map = get_post_meta( $attachment_id, '_restricted_file_urls_map', true );
+		if ( isset( $urls_map[ $url ] ) ) {
+			return (int) $attachment_id;
 		}
 
 		// Check original sizes paths

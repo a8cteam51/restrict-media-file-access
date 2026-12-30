@@ -97,6 +97,14 @@ class AttachmentsRemoval {
 			return;
 		}
 
+		foreach ( ( new AttachmentsFileManager() )->get_companion_file_names( $attachment_id, $metadata ) as $name ) {
+			$companion_path = dirname( $file_path ) . '/' . $name;
+
+			if ( Filesystem::exists( $companion_path ) ) {
+				Filesystem::delete( $companion_path );
+			}
+		}
+
 		$this->delete_size_variations( $file_path, $metadata, $protected_dir );
 	}
 

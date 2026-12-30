@@ -359,7 +359,7 @@ class AttachmentsProtector {
 			);
 		}
 
-		$file_path = $this->resolve_file_path_with_suffix( $file_path, $size_suffix );
+		$file_path = $this->resolve_file_path_with_suffix( $file_path, $size_suffix, $attachment_id );
 
 		return array(
 			'attachment_id' => $attachment_id,
@@ -393,14 +393,15 @@ class AttachmentsProtector {
 	 * Resolve the file path, handling type and size suffix.
 	 *
 	 * @since   1.0.0
-	 * @version 1.5.0
+	 * @version 1.5.2
 	 *
 	 * @param string $file_path The file path.
 	 * @param string $size_suffix The size suffix.
+	 * @param int    $attachment_id The attachment ID.
 	 *
 	 * @return string
 	 */
-	private function resolve_file_path_with_suffix( string $file_path, string $size_suffix ): string {
+	private function resolve_file_path_with_suffix( string $file_path, string $size_suffix, int $attachment_id ): string {
 		$file_extension = pathinfo( $file_path, PATHINFO_EXTENSION );
 		$file_name      = pathinfo( $file_path, PATHINFO_FILENAME );
 
@@ -414,7 +415,12 @@ class AttachmentsProtector {
 		}
 
 		if ( ! empty( $size_suffix ) ) {
-			$base_dir = dirname( $file_path );
+			$base_dir  = dirname( $file_path );
+			$size_file = $this->find_size_file_in_metadata( $attachment_id, $base_dir, $size_suffix );
+			if ( null !== $size_file ) {
+				return $size_file;
+			}
+
 			if ( ! in_array( strtolower( $file_extension ), array( 'jpg', 'jpeg', 'png', 'gif' ), true ) ) {
 				$file_extension = 'jpg';
 			}
@@ -426,6 +432,35 @@ class AttachmentsProtector {
 		}
 
 		return $file_path;
+	}
+
+	/**
+	 * Find the file of a size in the metadata. Sizes of -scaled, -rotated and edited images are not named after the attached file.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int    $attachment_id The attachment ID.
+	 * @param string $directory     The directory of the attached file.
+	 * @param string $size_suffix   The size suffix, for example "-300x200".
+	 *
+	 * @return string|null The file path, or null if the attachment has no such size.
+	 */
+	private function find_size_file_in_metadata( int $attachment_id, string $directory, string $size_suffix ): ?string {
+		$metadata = wp_get_attachment_metadata( $attachment_id, true );
+
+		foreach ( (array) ( $metadata['sizes'] ?? array() ) as $size_info ) {
+			if ( empty( $size_info['file'] ) || '-' . ( $size_info['width'] ?? '' ) . 'x' . ( $size_info['height'] ?? '' ) !== $size_suffix ) {
+				continue;
+			}
+
+			$sized_file = $directory . '/' . wp_basename( $size_info['file'] );
+			if ( is_file( $sized_file ) ) {
+				return $sized_file;
+			}
+		}
+
+		return null;
 	}
 
 	/**

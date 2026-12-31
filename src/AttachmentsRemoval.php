@@ -137,13 +137,11 @@ class AttachmentsRemoval {
 			return;
 		}
 
-		// Delete the main file from protected directory if it exists
-		Filesystem::delete( $file_path );
-
 		$metadata = wp_get_attachment_metadata( $attachment_id, true );
 
-		// If the metadata is false, the files don't exist, so we can't delete them.
+		// If the metadata is false, only the main file is known.
 		if ( false === $metadata ) {
+			Filesystem::delete( $file_path );
 			return;
 		}
 
@@ -162,12 +160,17 @@ class AttachmentsRemoval {
 
 		$companion_paths = array_map( static fn( string $name ): string => $directory . '/' . $name, $names );
 		$misplaced_paths = $file_manager->find_misplaced_size_files( $attachment_id, $file_path, $names );
-		$public_paths    = $file_manager->find_files_left_in_public_folder( $attachment_id, $names );
+		$protected_paths = array_filter(
+			array_unique( array_merge( array( $file_path ), $companion_paths, $misplaced_paths ) ),
+			static fn( string $path ): bool => Filesystem::exists( $path )
+		);
 
-		foreach ( array_merge( $companion_paths, $misplaced_paths, $public_paths ) as $path ) {
-			if ( Filesystem::exists( $path ) ) {
-				Filesystem::delete( $path );
-			}
+		// A public file with the name of a protected file belongs to something else.
+		$missing_names = array_diff( $names, array_map( 'wp_basename', $protected_paths ) );
+		$public_paths  = $file_manager->find_files_left_in_public_folder( $attachment_id, $missing_names );
+
+		foreach ( array_merge( $protected_paths, $public_paths ) as $path ) {
+			Filesystem::delete( $path );
 		}
 
 		if ( ! empty( $metadata['sizes'] ) ) {

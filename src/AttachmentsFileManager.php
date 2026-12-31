@@ -884,13 +884,15 @@ class AttachmentsFileManager {
 	 * @return array<string> The file paths.
 	 */
 	public function find_files_left_in_public_folder( int $attachment_id, array $names ): array {
-		$original_file_path = (string) get_post_meta( $attachment_id, '_original_file_path', true );
+		$public_dir  = wp_normalize_path( dirname( (string) get_post_meta( $attachment_id, '_original_file_path', true ) ) . '/' );
+		$uploads_dir = wp_normalize_path( wp_upload_dir()['basedir'] . '/' );
 
-		if ( '' === $original_file_path || str_contains( $original_file_path, '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' ) ) {
+		// On a copied site, the stored path can lead to the uploads folder of the other site.
+		if ( ! str_starts_with( $public_dir, $uploads_dir ) || str_contains( $public_dir, '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' ) ) {
 			return array();
 		}
 
-		$file_paths = array_map( static fn( string $name ): string => dirname( $original_file_path ) . '/' . $name, array_unique( $names ) );
+		$file_paths = array_map( static fn( string $name ): string => $public_dir . $name, array_unique( $names ) );
 
 		return array_filter( $file_paths, fn( string $file_path ): bool => $this->is_left_in_public_folder( $attachment_id, $file_path ) );
 	}
@@ -954,6 +956,7 @@ class AttachmentsFileManager {
 	private function is_file_of_another_attachment( int $attachment_id, string $folder, string $name ): bool {
 		global $wpdb;
 
+		$folder    = wp_normalize_path( $folder );
 		$like_name = $wpdb->esc_like( $name );
 
 		$other_attachment_ids = $wpdb->get_col(
@@ -975,14 +978,18 @@ class AttachmentsFileManager {
 			)
 		);
 
+		if ( '' !== $wpdb->last_error ) {
+			return true;
+		}
+
 		$is_protected_folder = str_contains( $folder . '/', '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' );
 
 		foreach ( array_map( 'intval', $other_attachment_ids ) as $other_attachment_id ) {
 			$other_file     = (string) get_attached_file( $other_attachment_id );
-			$other_folder   = dirname( $other_file );
+			$other_folder   = wp_normalize_path( dirname( $other_file ) );
 			$public_folders = array(
 				str_replace( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR, '', $other_folder ),
-				dirname( (string) get_post_meta( $other_attachment_id, '_original_file_path', true ) ),
+				wp_normalize_path( dirname( (string) get_post_meta( $other_attachment_id, '_original_file_path', true ) ) ),
 			);
 
 			// Older versions only stored files in other folders of the protected directory.
@@ -997,7 +1004,7 @@ class AttachmentsFileManager {
 				array_filter( (array) get_post_meta( $other_attachment_id, '_original_sizes_paths', true ), 'is_string' )
 			);
 
-			$has_own_file = $is_protected_folder && $other_folder !== $folder && Filesystem::exists( $other_folder . '/' . $name );
+			$has_own_file = $other_folder !== $folder && Filesystem::exists( $other_folder . '/' . $name );
 
 			if ( ! $has_own_file && in_array( $name, array_map( 'wp_basename', $other_names ), true ) ) {
 				return true;

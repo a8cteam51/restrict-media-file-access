@@ -152,15 +152,19 @@ class AttachmentsRemoval {
 
 		$file_manager = new AttachmentsFileManager();
 		$directory    = dirname( $file_path );
-		$names        = array_merge(
-			$file_manager->get_companion_file_names( $attachment_id, $metadata ),
-			array_map( 'wp_basename', $original_sizes_paths )
+		$names        = array_diff(
+			array_merge(
+				$file_manager->get_companion_file_names( $attachment_id, $metadata ),
+				array_map( 'wp_basename', $original_sizes_paths )
+			),
+			array( '' )
 		);
 
-		$companion_paths = array_map( static fn( string $name ): string => $directory . '/' . $name, array_diff( $names, array( '' ) ) );
+		$companion_paths = array_map( static fn( string $name ): string => $directory . '/' . $name, $names );
 		$misplaced_paths = $file_manager->find_misplaced_size_files( $attachment_id, $file_path, $names );
+		$public_paths    = $file_manager->find_files_left_in_public_folder( $attachment_id, $names );
 
-		foreach ( array_merge( $companion_paths, $misplaced_paths ) as $path ) {
+		foreach ( array_merge( $companion_paths, $misplaced_paths, $public_paths ) as $path ) {
 			if ( Filesystem::exists( $path ) ) {
 				Filesystem::delete( $path );
 			}

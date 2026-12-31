@@ -665,6 +665,69 @@ class RestrictedFilesTest extends WPTestCase {
 		$this->assertSame( "<img src=\"$protected_url\"><img src=\"$protected_url-300x200?version=medium-orig\">$embed", get_post( $post_id )->post_content );
 	}
 
+	public function test_deleting_an_image_removes_the_originals_that_an_older_version_left_public(): void {
+		$attachment_id = $this->create_real_image();
+		$this->use_image_editor( $attachment_id, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
+		$this->create_attachment( 'photo-edited.jpg', array( 'parent_image' => array( 'attachment_id' => $attachment_id, 'file' => '2026/01/photo.jpg' ) ), array(), array( 'photo-edited.jpg' ) );
+		$this->restrict_like_an_older_version( $attachment_id, array( 'photo-300x200.jpg', 'photo.jpg' ) );
+
+		wp_delete_attachment( $attachment_id, true );
+
+		$this->assertSame( array( 'photo-edited.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_protected_folders
+	 */
+	public function test_public_file_that_two_restricted_images_name_is_deleted_with_the_last_one( string $protected_folder ): void {
+		[ , $sizes ] = $this->provide_attachments()['plain'];
+		$first       = $this->create_attachment( ...$this->provide_attachments()['plain'] );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'photo-1.jpg', $sizes, array(), array( 'photo-1.jpg' ) );
+		rmfa_set_file_as_protected( $second );
+		rename( get_attached_file( $second ), $this->uploads . "/.protected$protected_folder/photo-1.jpg" );
+		update_attached_file( $second, $this->uploads . "/.protected$protected_folder/photo-1.jpg" );
+		file_put_contents( $this->uploads . '/2026/01/photo-300x200.jpg', 'second' );
+
+		wp_delete_attachment( $first, true );
+		$this->assertSame( array( 'photo-300x200.jpg' ), $this->list_files( '/2026/01' ) );
+
+		wp_delete_attachment( $second, true );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+	}
+
+	public function provide_protected_folders(): array {
+		return array(
+			'month folder'                   => array( '/2026/01' ),
+			'no subfolder (oldest versions)' => array( '' ),
+		);
+	}
+
+	public function test_misplaced_size_is_found_when_another_image_has_its_own_file_of_that_name(): void {
+		$photo = $this->provide_attachments()['plain'];
+		rmfa_set_file_as_protected( $this->create_attachment( ...array( ...$photo, '/2025/11' ) ) );
+		$attachment_id = $this->create_attachment( ...$photo );
+		rmfa_set_file_as_protected( $attachment_id );
+		rename( $this->uploads . '/.protected/2026/01/photo-300x200.jpg', $this->uploads . '/.protected/photo-300x200.jpg' );
+
+		rmfa_set_file_as_unprotected( $attachment_id );
+
+		$this->assertSame( $photo[3], $this->list_files( '/2026/01' ) );
+		$this->assertSame( $photo[3], $this->list_files( '/.protected/2025/11' ) );
+	}
+
+	public function test_deleting_an_image_never_deletes_the_public_files_of_another_image(): void {
+		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['edited'] );
+		rmfa_set_file_as_protected( $attachment_id );
+		$photo = $this->provide_attachments()['plain'];
+		$this->create_attachment( ...$photo );
+
+		wp_delete_attachment( $attachment_id, true );
+
+		$this->assertSame( $photo[3], $this->list_files( '/2026/01' ) );
+	}
+
 	public function test_deleting_an_image_that_an_older_version_edited_removes_its_sizes(): void {
 		$attachment_id = $this->create_attachment( ...$this->provide_attachments()['plain'] );
 		rmfa_set_file_as_protected( $attachment_id );

@@ -216,6 +216,7 @@ We welcome contributions! Please feel free to submit a Pull Request.
 * Fix links in posts on sites that add arguments to attachment links or keep WordPress in its own directory.
 * Never delete or move the files of another image with the same name when an image is deleted or its restriction is removed.
 * Keep the links of an image working when its original is restored after an older version restricted the edited image. Links that such a restore already broke work again once the restriction is removed.
+* Delete the originals that older versions left in the public folder when an edited image is deleted.
 
 ### 1.5.1.1
 

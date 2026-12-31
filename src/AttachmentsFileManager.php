@@ -840,14 +840,13 @@ class AttachmentsFileManager {
 	 * @return void
 	 */
 	public function protect_restored_files( int $attachment_id, array $metadata ): void {
-		$file_path     = (string) get_attached_file( $attachment_id );
-		$public_folder = dirname( (string) get_post_meta( $attachment_id, '_original_file_path', true ) );
+		$file_path = (string) get_attached_file( $attachment_id );
 
 		if ( ! rmfa_is_media_restricted( $attachment_id ) || Filesystem::exists( $file_path ) ) {
 			return;
 		}
 
-		if ( ! $this->is_left_in_public_folder( $attachment_id, $public_folder . '/' . basename( $file_path ) ) ) {
+		if ( array() === $this->find_files_left_in_public_folder( $attachment_id, array( basename( $file_path ) ) ) ) {
 			return;
 		}
 
@@ -857,10 +856,10 @@ class AttachmentsFileManager {
 		$link_suffixes   = $this->get_companion_link_suffixes( $attachment_id, $metadata );
 		$urls_map        = array();
 
-		foreach ( $this->get_companion_file_names( $attachment_id, $metadata ) as $name ) {
-			$public_path = $public_folder . '/' . $name;
+		foreach ( $this->find_files_left_in_public_folder( $attachment_id, $this->get_companion_file_names( $attachment_id, $metadata ) ) as $public_path ) {
+			$name = basename( $public_path );
 
-			if ( $this->is_left_in_public_folder( $attachment_id, $public_path ) && Filesystem::move( $public_path, dirname( $file_path ) . '/' . $name ) ) {
+			if ( Filesystem::move( $public_path, dirname( $file_path ) . '/' . $name ) ) {
 				$urls_map[ $public_url . '/' . $name ] = $protected_url . ( $link_suffixes[ $name ] ?? '' );
 			}
 		}
@@ -871,6 +870,29 @@ class AttachmentsFileManager {
 			// Saving a post removes embeds if the user may not write them.
 			$this->update_urls_in_posts( $attachment_id, $urls_map, current_user_can( 'unfiltered_html' ) );
 		}
+	}
+
+	/**
+	 * Find files of a restricted attachment that older versions left in the public folder.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param int           $attachment_id The attachment ID.
+	 * @param array<string> $names         The names of the attachment's files.
+	 *
+	 * @return array<string> The file paths.
+	 */
+	public function find_files_left_in_public_folder( int $attachment_id, array $names ): array {
+		$original_file_path = (string) get_post_meta( $attachment_id, '_original_file_path', true );
+
+		if ( '' === $original_file_path || str_contains( $original_file_path, '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' ) ) {
+			return array();
+		}
+
+		$file_paths = array_map( static fn( string $name ): string => dirname( $original_file_path ) . '/' . $name, array_unique( $names ) );
+
+		return array_filter( $file_paths, fn( string $file_path ): bool => $this->is_left_in_public_folder( $attachment_id, $file_path ) );
 	}
 
 	/**
@@ -940,7 +962,7 @@ class AttachmentsFileManager {
 			 LEFT JOIN {$wpdb->postmeta} other_files
 			   ON other_files.post_id = main_file.post_id
 			   AND other_files.meta_key IN ( '_wp_attachment_metadata', '_wp_attachment_backup_sizes', '_original_sizes_paths' )
-			 WHERE main_file.meta_key = '_wp_attached_file'
+			 WHERE main_file.meta_key IN ( '_wp_attached_file', '_original_file_path' )
 			   AND main_file.post_id <> %d
 			   AND main_file.meta_value LIKE %s
 			   AND ( main_file.meta_value = %s OR main_file.meta_value LIKE %s OR other_files.meta_value LIKE %s OR other_files.meta_value LIKE %s )",
@@ -956,11 +978,15 @@ class AttachmentsFileManager {
 		$is_protected_folder = str_contains( $folder . '/', '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/' );
 
 		foreach ( array_map( 'intval', $other_attachment_ids ) as $other_attachment_id ) {
-			$other_file   = (string) get_attached_file( $other_attachment_id );
-			$other_folder = dirname( $other_file );
+			$other_file     = (string) get_attached_file( $other_attachment_id );
+			$other_folder   = dirname( $other_file );
+			$public_folders = array(
+				str_replace( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR, '', $other_folder ),
+				dirname( (string) get_post_meta( $other_attachment_id, '_original_file_path', true ) ),
+			);
 
 			// Older versions only stored files in other folders of the protected directory.
-			if ( ! $is_protected_folder && str_replace( '/' . RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR, '', $other_folder ) !== $folder ) {
+			if ( ! $is_protected_folder && ! in_array( $folder, $public_folders, true ) ) {
 				continue;
 			}
 
@@ -971,7 +997,9 @@ class AttachmentsFileManager {
 				array_filter( (array) get_post_meta( $other_attachment_id, '_original_sizes_paths', true ), 'is_string' )
 			);
 
-			if ( in_array( $name, array_map( 'wp_basename', $other_names ), true ) && ( $other_folder === $folder || ! Filesystem::exists( $other_folder . '/' . $name ) ) ) {
+			$has_own_file = $is_protected_folder && $other_folder !== $folder && Filesystem::exists( $other_folder . '/' . $name );
+
+			if ( ! $has_own_file && in_array( $name, array_map( 'wp_basename', $other_names ), true ) ) {
 				return true;
 			}
 		}

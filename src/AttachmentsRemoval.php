@@ -173,9 +173,7 @@ class AttachmentsRemoval {
 			Filesystem::delete( $path );
 		}
 
-		if ( ! empty( $metadata['sizes'] ) ) {
-			$this->delete_empty_directory( $directory );
-		}
+		$this->delete_empty_directory( $directory );
 	}
 
 	/**

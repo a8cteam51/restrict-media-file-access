@@ -21,7 +21,7 @@ Use this skill when:
 ### Core Concept
 
 When a file is "protected", it is:
-1. Physically moved from `wp-content/uploads/YYYY/MM/` to `wp-content/uploads/.protected/YYYY/MM/`.
+1. Physically moved from `wp-content/uploads/YYYY/MM/` to `wp-content/uploads/.protected/YYYY/MM/`, or to `attachment-<id>/` inside that folder if another file already has one of its names.
 2. Assigned a SHA-256 hash stored in post meta `_protected_file_hash`.
 3. Served via a WordPress rewrite rule at `protected-files/{hash}` instead of a direct file URL.
 4. Access-controlled via the `restrict_media_file_access_protect_file` filter (defaults to `! is_user_logged_in()`).
@@ -34,7 +34,7 @@ User clicks "Is restricted file" checkbox
   → AttachmentsFileManager::set_file_as_protected( $attachment_id )
     1. ensure_file_hash()           — Generate SHA-256 hash if not exists
     2. store_original_paths()       — Save original file + sizes paths to meta
-    3. move_files_to_protected_directory() — Move main file + everything get_companion_file_names() lists (sizes, originals, pre-edit versions)
+    3. move_files_to_protected_directory() — Pick a folder where all names are free and move main file + everything get_companion_file_names() lists (sizes, originals, pre-edit versions)
     4. update_metadata_for_protected_file() — Update _wp_attachment_metadata
     5. replace_file_urls()           — Update all posts containing this file
   → update_post_meta( '_restricted_file', '1' )
@@ -46,7 +46,7 @@ User clicks "Is restricted file" checkbox
 User unchecks "Is restricted file" checkbox
   → AttachmentsAdmin::save_attachment_field()
   → AttachmentsFileManager::set_file_as_unprotected( $attachment_id )
-    1. move_files_back_to_original_location() — Restore from .protected/ to original paths
+    1. move_files_back_to_original_location() — Restore from .protected/ to original paths, or to attachment-<id>/ next to them if a name is taken. Files another attachment shares are copied.
     2. update_metadata_for_unprotected_file() — Restore _wp_attachment_metadata
     3. cleanup_original_paths()               — Remove _original_file_path, _original_sizes_paths meta
     4. replace_file_urls()                    — Update all posts back to normal URLs
@@ -61,6 +61,7 @@ User unchecks "Is restricted file" checkbox
 | `_protected_file_hash` | attachment | SHA-256 hash used in protected URLs. |
 | `_original_file_path` | attachment | Original absolute path before protection. |
 | `_original_sizes_paths` | attachment | Array of original size variation paths. |
+| `_rmfa_has_own_public_files` | attachment | Set while an attachment is unrestricted by version 1.5.2 or later, so its public files are known to be its own. |
 | `_restricted_file_urls_map` | attachment | Map of old URL → new URL for content replacement. |
 | `_rmfa_used_in_posts` | attachment | Array of post IDs that contain this attachment. |
 | `_rmfa_attachments` | post | Array of attachment IDs used in this post. |

@@ -354,9 +354,15 @@ class RestApi {
 	 * @param boolean $update_post Whether to update the post.
 	 *
 	 * @return WP_REST_Response The response object.
+	 *
+	 * @throws Exception If the file could not be moved.
 	 */
 	private function set_file_as_protected( int $file_id, bool $update_post ): WP_REST_Response {
 		$result = rmfa_set_file_as_protected( $file_id, array( 'update_post' => $update_post ) );
+
+		if ( false === $result && ! rmfa_is_media_restricted( $file_id ) ) {
+			throw new Exception( 'The file could not be moved.' );
+		}
 
 		if ( false === $result ) {
 			$message = __( 'File is already restricted.', 'restrict-media-file-access' );
@@ -403,9 +409,15 @@ class RestApi {
 	 * @param boolean $update_post Whether to update the post.
 	 *
 	 * @return WP_REST_Response The response object.
+	 *
+	 * @throws Exception If the file could not be moved.
 	 */
 	private function set_file_as_unprotected( int $file_id, bool $update_post ): WP_REST_Response {
 		$result = rmfa_set_file_as_unprotected( $file_id, array( 'update_post' => $update_post ) );
+
+		if ( false === $result && rmfa_is_media_restricted( $file_id ) ) {
+			throw new Exception( 'The file could not be moved back.' );
+		}
 
 		if ( false === $result ) {
 			$message = __( 'File is already unrestricted.', 'restrict-media-file-access' );

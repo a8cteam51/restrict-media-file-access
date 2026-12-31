@@ -2,12 +2,17 @@
 
 namespace Tests\Integration;
 
+use A8C\SpecialProjects\RestrictMediaFileAccess\AttachmentsAutoRestrict;
 use A8C\SpecialProjects\RestrictMediaFileAccess\AttachmentsProtector;
+use A8C\SpecialProjects\RestrictMediaFileAccess\Filesystem;
 use FilesystemIterator;
 use lucatume\WPBrowser\TestCase\WPTestCase;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use ReflectionMethod;
+use RuntimeException;
+use WP_Filesystem_Direct;
+use WP_REST_Request;
 
 class RestrictedFilesTest extends WPTestCase {
 
@@ -44,6 +49,8 @@ class RestrictedFilesTest extends WPTestCase {
 			$file->isDir() ? rmdir( $file->getPathname() ) : unlink( $file->getPathname() );
 		}
 		rmdir( $this->uploads );
+
+		unset( $GLOBALS['wp_filesystem'] );
 
 		parent::tearDown();
 	}
@@ -1082,11 +1089,13 @@ class RestrictedFilesTest extends WPTestCase {
 	}
 
 	public function test_link_to_the_original_is_not_matched_to_a_crop_of_the_image(): void {
+		$this->create_attachment( 'crop.jpg', array( 'parent_image' => array( 'file' => 'photo.jpg' ) ), array(), array( 'crop.jpg' ) );
 		$parent = $this->create_attachment( ...$this->provide_attachments()['scaled'] );
-		$this->create_attachment( 'crop.jpg', array( 'parent_image' => array( 'attachment_id' => $parent, 'file' => 'photo.jpg' ) ), array(), array( 'crop.jpg' ) );
-		rmfa_set_file_as_protected( $parent );
+		$url    = wp_upload_dir()['url'] . '/photo.jpg';
 
-		$this->assertSame( $parent, attachment_url_to_postid( wp_upload_dir()['url'] . '/photo.jpg' ) );
+		$this->assertSame( $parent, attachment_url_to_postid( $url ) );
+		rmfa_set_file_as_protected( $parent );
+		$this->assertSame( $parent, attachment_url_to_postid( $url ) );
 	}
 
 	public function test_attachment_with_an_absolute_path_is_found(): void {
@@ -1128,9 +1137,1581 @@ class RestrictedFilesTest extends WPTestCase {
 		$this->assertTrue( rmfa_is_media_restricted( $attachment_id ) );
 		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
 		$this->assertSame( 'photo.jpg', $this->resolve( $attachment_id, '-300x200' ) );
+		$sizes = array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200, 'filesize' => 1 ) );
+		update_post_meta( $attachment_id, '_wp_attachment_metadata', array( 'file' => array( 'photo.jpg' ), 'filesize' => 1, 'sizes' => $sizes ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
 
 		// WordPress itself fails to delete an attachment with a text entry.
 		delete_post_meta( $attachment_id, '_wp_attachment_backup_sizes' );
+	}
+
+	/**
+	 * @dataProvider provide_taken_names
+	 */
+	public function test_restricted_image_never_stays_public_when_its_name_is_taken( array $taken_names ): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second', $taken_names );
+		$post   = $this->create_post_with( $second );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		$this->assert_shows( 'second', $second );
+		$this->assert_shows( 'first', $first, $taken_names );
+		$this->assertSame( 2, substr_count( get_post( $post )->post_content, '/protected-files/' . get_post_meta( $second, '_protected_file_hash', true ) ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assert_shows( 'second', $second );
+		$this->assert_content_links_to( 'second', $post );
+		$this->assertSame( $taken_names, $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function provide_taken_names(): array {
+		return array(
+			'all names'   => array( array( 'photo-300x200.jpg', 'photo.jpg' ) ),
+			'only a size' => array( array( 'photo-300x200.jpg' ) ),
+			'no size'     => array( array( 'photo.jpg' ) ),
+		);
+	}
+
+	public function test_images_with_the_same_name_stay_apart_when_both_are_public_again(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		$post   = $this->create_post_with( $second );
+		rmfa_set_file_as_protected( $second );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second );
+		$this->assert_content_links_to( 'second', $post );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	public function test_deleting_an_image_with_a_taken_name_only_deletes_its_own_files(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		rmfa_set_file_as_protected( $second );
+		$folder = dirname( get_attached_file( $second ) );
+
+		wp_delete_attachment( $second, true );
+
+		$this->assertDirectoryDoesNotExist( $folder );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function test_image_with_a_taken_name_can_be_edited_and_restored(): void {
+		$first = $this->create_real_image();
+		rmfa_set_file_as_protected( $first );
+		$files  = $this->list_files( '/.protected/2026/01' );
+		$second = $this->create_real_image();
+		rmfa_set_file_as_protected( $second );
+		$folder = str_replace( $this->uploads, '', dirname( get_attached_file( $second ) ) );
+		$names  = $this->list_files( $folder );
+
+		$this->use_image_editor( $second, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
+		$this->assertGreaterThan( count( $names ), count( $this->list_files( $folder ) ) );
+		$this->use_image_editor( $second, array( 'do' => 'restore' ) );
+
+		$this->assertSame( $this->uploads . $folder . '/photo.jpg', get_attached_file( $second ) );
+		$this->assertSame( array(), array_diff( $names, $this->list_files( $folder ) ) );
+		$this->assertSame( $files, $this->list_files( '/.protected/2026/01' ) );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	/**
+	 * @dataProvider provide_public_sizes
+	 */
+	public function test_images_that_older_versions_gave_the_same_file_get_their_own_files( bool $has_public_sizes ): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, $has_public_sizes );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assertSame( 'second photo.jpg', file_get_contents( get_attached_file( $second ) ) );
+		$this->assertSame( array( 'photo-300x200.jpg', 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assert_shows( 'first', $first );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		$this->assertSame( 'second photo.jpg', file_get_contents( get_attached_file( $second ) ) );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function provide_public_sizes(): array {
+		return array(
+			'with public sizes'    => array( true ),
+			'without public sizes' => array( false ),
+		);
+	}
+
+	/**
+	 * @dataProvider provide_restriction_orders
+	 */
+	public function test_images_that_older_versions_gave_the_same_size_file_get_their_own_files( bool $is_older_first ): void {
+		$first  = $this->create_same_named_image( 'first', 'photo-1.jpg' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		rmfa_set_file_as_protected( $second );
+		$folder = dirname( get_attached_file( $second ) );
+		rename( $folder . '/photo.jpg', $this->uploads . '/.protected/2026/01/photo.jpg' );
+		rename( $folder . '/photo-300x200.jpg', $this->uploads . '/2026/01/photo-300x200.jpg' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo.jpg' );
+
+		foreach ( $is_older_first ? array( $first, $second ) : array( $second, $first ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+			$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+			$this->assert_shows( 'first', $first, array( 'photo-1.jpg', 'photo-300x200.jpg' ) );
+			$this->assert_shows( 'second', $second, array( 'photo.jpg' ) );
+		}
+
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	public function provide_restriction_orders(): array {
+		return array(
+			'older image first' => array( true ),
+			'newer image first' => array( false ),
+		);
+	}
+
+	public function test_public_files_of_an_image_follow_it_when_its_name_is_taken(): void {
+		$second = $this->create_same_named_image( 'second' );
+		rmfa_set_file_as_protected( $second );
+		rename( $this->uploads . '/.protected/2026/01/photo-300x200.jpg', $this->uploads . '/2026/01/photo-300x200.jpg' );
+		$third = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( 'photo.jpg', file_get_contents( get_attached_file( $third ) ) );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_upload_named_like_a_scaled_image_never_moves_another_image(): void {
+		$other_id      = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		$attachment_id = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg' ) );
+
+		rmfa_set_file_as_protected( $attachment_id );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+
+		rmfa_set_file_as_protected( $other_id );
+		rmfa_set_file_as_unprotected( $attachment_id );
+		$this->assertSame( array( 'photo-scaled.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function test_older_image_never_gets_the_public_file_of_the_image_that_shares_its_file(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assert_shows( 'first', $first );
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assertSame( 'second photo.jpg', file_get_contents( $this->uploads . '/2026/01/photo.jpg' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	public function test_public_file_of_a_third_image_is_not_used_for_an_image_that_shares_its_file(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true );
+		$third  = $this->create_same_named_image( 'third' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'first', $second );
+		$this->assert_shows( 'third', $third );
+	}
+
+	public function test_public_file_of_unknown_origin_is_not_used_when_the_stored_size_differs(): void {
+		$attachment_id = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $attachment_id );
+		rmfa_set_file_as_protected( $attachment_id );
+		file_put_contents( $this->uploads . '/2026/01/photo.jpg', 'unknown photo.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+
+		$this->assert_shows( 'first', $attachment_id );
+		$this->assertSame( 'unknown photo.jpg', file_get_contents( $this->uploads . '/2026/01/photo.jpg' ) );
+	}
+
+	/**
+	 * @dataProvider provide_stored_sizes
+	 */
+	public function test_older_image_gets_its_own_files_when_an_older_version_restricted_it_again( array $image_with_sizes ): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second', $image_with_sizes );
+		if ( in_array( 'first', $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $first );
+		}
+		$this->unrestrict_like_an_older_version( $first );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assert_shows( 'first', $first );
+		$this->assertStringEndsWith( "/attachment-$first", dirname( get_attached_file( $first ) ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assert_shows( 'first', $first );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assert_shows( 'second', $second );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+	}
+
+	public function provide_stored_sizes(): array {
+		return array(
+			'no stored sizes'                 => array( array() ),
+			'stored sizes of the older image' => array( array( 'first' ) ),
+			'stored sizes of the newer image' => array( array( 'second' ) ),
+		);
+	}
+
+	/**
+	 * @dataProvider provide_stored_sizes
+	 */
+	public function test_public_file_belongs_to_the_newer_image_that_shares_its_file( array $image_with_sizes ): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second', $image_with_sizes );
+		if ( in_array( 'first', $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $first );
+		}
+		$original_path = get_post_meta( $first, '_original_file_path', true );
+		delete_post_meta( $first, '_original_file_path' );
+		update_post_meta( $first, '_original_file_path', $original_path );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assert_shows( 'first', $first );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function test_image_that_this_version_made_public_is_moved_when_a_newer_one_has_its_protected_name(): void {
+		$first = $this->create_same_named_image( 'first' );
+		rmfa_set_file_as_protected( $first );
+		$this->move_files( '/.protected/2026/01', '/.protected' );
+		update_attached_file( $first, $this->uploads . '/.protected/photo.jpg' );
+		$second = $this->create_same_named_image( 'second' );
+		rmfa_set_file_as_protected( $second );
+
+		foreach ( array( 1, 2 ) as $round ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+			$this->assert_shows( 'first', $first );
+			$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+			$this->assert_shows( 'first', $first );
+			$this->assert_shows( 'second', $second );
+			$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ), "Round $round." );
+		}
+	}
+
+	public function test_restricting_an_image_that_shows_a_newer_one_brings_its_own_file_back(): void {
+		$first = $this->create_same_named_image( 'first' );
+		rmfa_set_file_as_protected( $first );
+		rmfa_set_file_as_unprotected( $first );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		$this->unrestrict_like_an_older_version( $first );
+		$this->assert_shows( 'second', $first );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( array( 'photo-300x200.jpg', 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_restricted_image_gets_its_own_file_back_when_an_older_one_shows_it(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true );
+		$this->unrestrict_like_an_older_version( $first );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assert_shows( 'second', $second );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assert_shows( 'second', $second );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function test_public_file_stays_with_an_older_image_when_its_stored_size_matches(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		rmfa_set_file_as_protected( $second );
+		rmfa_set_file_as_unprotected( $first );
+		delete_post_meta( $first, '_rmfa_has_own_public_files' );
+		$this->move_files( "/.protected/2026/01/attachment-$second", '/.protected/2026/01' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'second', $second );
+		$this->assert_shows( 'first', $first );
+	}
+
+	/**
+	 * @dataProvider provide_scaled_images
+	 */
+	public function test_original_that_the_metadata_does_not_list_stays_with_its_image( string $folder, string $file = 'photo-scaled.jpg' ): void {
+		$first = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ), $folder );
+		rmfa_set_file_as_protected( $first );
+		$this->create_attachment( $file, array(), array(), array( $file ), $folder );
+		file_put_contents( $this->uploads . "$folder/photo.jpg", 'original' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( 'photo.jpg', file_get_contents( get_attached_file( $first ) ) );
+		$this->assertSame( 'original', file_get_contents( $this->uploads . "$folder/photo.jpg" ) );
+	}
+
+	public function test_file_with_the_name_of_an_original_stays_when_the_metadata_lists_another_one(): void {
+		$attachment_id = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.heic' ), array(), array( 'photo-scaled.jpg', 'photo.heic', 'photo.jpg' ) );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_original_of_an_image_is_not_mixed_up_with_an_image_of_that_name(): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_same_named_image( 'second' );
+		$this->store_file_sizes( $second );
+		rmfa_set_file_as_protected( $second );
+		$this->move_files( "/.protected/2026/01/attachment-$second", '/2026/01' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo.jpg' );
+		$original_path = get_post_meta( $first, '_original_file_path', true );
+		delete_post_meta( $first, '_original_file_path' );
+		update_post_meta( $first, '_original_file_path', $original_path );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( 'photo.jpg', file_get_contents( dirname( get_attached_file( $first ) ) . '/photo.jpg' ) );
+		$this->assertSame( 'second photo.jpg', file_get_contents( $this->uploads . '/2026/01/photo.jpg' ) );
+	}
+
+	public function test_file_known_to_belong_to_another_restricted_image_never_becomes_public(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second', array() );
+		$this->store_file_sizes( $second );
+		rmfa_set_file_as_protected( $second );
+
+		$this->assertFalse( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertTrue( rmfa_is_media_restricted( $first ) );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	/**
+	 * @dataProvider provide_restriction_states
+	 */
+	public function test_file_known_to_belong_to_an_image_with_its_own_folder_is_not_used( bool $is_restricted ): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second', array( 'second' ) );
+		$this->store_file_sizes( $first );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		if ( $is_restricted ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		}
+		$this->assertStringEndsWith( "/attachment-$first", dirname( get_attached_file( $first ) ) );
+		array_map( 'unlink', glob( $this->uploads . '/2026/01/*.jpg' ) );
+
+		$this->assertFalse( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assertTrue( rmfa_is_media_restricted( $second ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function provide_restriction_states(): array {
+		return array(
+			'restricted' => array( true ),
+			'public'     => array( false ),
+		);
+	}
+
+	public function test_missing_size_of_an_image_with_its_own_folder_is_not_replaced_by_a_public_one(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		rmfa_set_file_as_protected( $second );
+		rmfa_set_file_as_unprotected( $first );
+		delete_post_meta( $first, '_rmfa_has_own_public_files' );
+		unlink( dirname( get_attached_file( $second ) ) . '/photo-300x200.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second, array( 'photo.jpg' ) );
+	}
+
+	public function test_public_size_stays_with_an_older_image_of_another_name_when_its_stored_size_matches(): void {
+		$first = $this->create_same_named_image( 'first', 'photo-1.jpg' );
+		$this->store_file_sizes( $first );
+		$second = $this->create_attachment( 'photo.jpg', wp_get_attachment_metadata( $first, true ), array(), array( 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		rmfa_set_file_as_protected( $second );
+		rmfa_set_file_as_unprotected( $first );
+		delete_post_meta( $first, '_rmfa_has_own_public_files' );
+		$this->move_files( "/.protected/2026/01/attachment-$second", '/.protected/2026/01' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+
+		$this->assert_shows( 'first', $first, array( 'photo-1.jpg', 'photo-300x200.jpg' ) );
+	}
+
+	/**
+	 * @dataProvider provide_stored_sizes
+	 */
+	public function test_older_image_without_public_files_gets_its_protected_ones_when_it_is_restricted_again( array $image_with_sizes ): void {
+		$first = $this->create_same_named_image( 'first' );
+		if ( in_array( 'first', $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $first );
+		}
+		$second = $this->share_file_like_an_older_version( $first, true, 'second', $image_with_sizes );
+		$this->unrestrict_like_an_older_version( $first );
+		array_map( 'unlink', glob( $this->uploads . '/2026/01/*.jpg' ) );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assertStringEndsWith( "/attachment-$first", dirname( get_attached_file( $first ) ) );
+		$this->assertTrue( rmfa_is_media_restricted( $second ) );
+	}
+
+	public function test_original_stays_with_the_public_one_of_two_identical_images(): void {
+		$ids   = array();
+		$files = array( 'photo-scaled.jpg', 'photo-300x200.jpg', 'photo.jpg' );
+		foreach ( array( 'first', 'second' ) as $image ) {
+			$sizes         = array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ) );
+			$ids[ $image ] = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg', 'sizes' => $sizes ), array(), $files );
+			$this->store_file_sizes( $ids[ $image ] );
+			rmfa_set_file_as_protected( $ids[ $image ] );
+		}
+		rmfa_set_file_as_unprotected( $ids['first'] );
+		delete_post_meta( $ids['first'], '_rmfa_has_own_public_files' );
+		$this->move_files( "/.protected/2026/01/attachment-{$ids['second']}", '/.protected/2026/01' );
+		update_attached_file( $ids['second'], $this->uploads . '/.protected/2026/01/photo-scaled.jpg' );
+		unlink( $this->uploads . '/.protected/2026/01/photo.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $ids['second'] ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $ids['second'] ) );
+
+		$this->assertEqualsCanonicalizing( $files, $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_missing_size_is_not_replaced_by_the_one_of_another_restricted_image(): void {
+		rmfa_set_file_as_protected( $this->create_same_named_image( 'first' ) );
+		$second = $this->create_same_named_image( 'second', 'photo-1.jpg' );
+		unlink( $this->uploads . '/2026/01/photo-300x200.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+
+		$this->assertSame( array( 'photo-1.jpg' ), $this->list_files( "/.protected/2026/01/attachment-$second" ) );
+	}
+
+	public function test_missing_size_is_not_replaced_by_the_one_of_a_restricted_image_from_before_it_was_edited(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second   = $this->share_file_like_an_older_version( $first, false, 'second one', array( 'second one' ) );
+		$metadata = wp_get_attachment_metadata( $first, true );
+		update_post_meta( $first, '_wp_attachment_backup_sizes', array( 'medium-orig' => $metadata['sizes']['medium'] ) );
+		$metadata['sizes']['medium'] = array( 'file' => 'photo-e1-200x300.jpg', 'width' => 200, 'height' => 300, 'filesize' => 1 );
+		wp_update_attachment_metadata( $first, $metadata );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function test_missing_original_is_not_replaced_by_a_restricted_image_of_that_name(): void {
+		$first = $this->create_attachment( 'photo-rotated.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-rotated.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $second );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( array( 'photo-rotated.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_misplaced_sizes
+	 */
+	public function test_size_in_another_protected_folder_is_only_used_for_its_own_image( bool $has_stored_sizes, string $misplaced, string $expected ): void {
+		$first = $this->create_same_named_image( 'first' );
+		if ( $has_stored_sizes ) {
+			$this->store_file_sizes( $first );
+		}
+		$second = $this->share_file_like_an_older_version( $first, false );
+		file_put_contents( $this->uploads . '/.protected/photo-300x200.jpg', $misplaced );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( $expected, file_get_contents( dirname( get_attached_file( $first ) ) . '/photo-300x200.jpg' ) );
+		$this->assertFileExists( dirname( get_attached_file( $second ) ) . '/photo-300x200.jpg' );
+	}
+
+	public function provide_misplaced_sizes(): array {
+		return array(
+			'no stored sizes'               => array( false, 'misplaced size', 'misplaced size' ),
+			'stored size of the other file' => array( true, 'misplaced size', 'first photo-300x200.jpg' ),
+		);
+	}
+
+	public function test_public_size_that_no_image_names_stays_when_the_main_file_belongs_to_another_image(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		wp_update_attachment_metadata( $second, array( 'file' => '2026/01/photo.jpg', 'width' => 1200, 'height' => 800 ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function test_link_to_the_original_of_a_public_image_never_leads_to_a_restricted_one(): void {
+		$first = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		$url   = wp_get_attachment_url( $first );
+		rmfa_set_file_as_protected( $first );
+		$this->assertSame( $first, attachment_url_to_postid( $url ) );
+
+		$second = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+
+		$this->assertSame( $second, attachment_url_to_postid( $url ) );
+	}
+
+	public function test_own_folder_with_a_taken_name_is_not_used(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		$folder = "/.protected/2026/01/attachment-$second";
+		wp_mkdir_p( $this->uploads . $folder );
+		file_put_contents( $this->uploads . "$folder/photo-300x200.jpg", 'old size' );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+
+		$this->assertSame( array( 'photo-300x200.jpg', 'photo.jpg' ), $this->list_files( "$folder-2" ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		$this->assert_shows( 'second', $second );
+		$this->assertDirectoryDoesNotExist( $this->uploads . "$folder-2" );
+		$this->assertDirectoryExists( $this->uploads . $folder );
+	}
+
+	public function test_own_folder_of_an_image_without_sizes_is_deleted_with_it(): void {
+		rmfa_set_file_as_protected( $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) ) );
+		$second = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $second );
+		$folder = dirname( get_attached_file( $second ) );
+		$this->assertDirectoryExists( $folder );
+
+		wp_delete_attachment( $second, true );
+
+		$this->assertDirectoryDoesNotExist( $folder );
+		$this->assertSame( array( 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function test_file_that_two_attachments_use_on_purpose_is_never_public_while_one_is_restricted(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->create_duplicate( $first );
+
+		foreach ( array( $first, $second, $second, $first ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+			$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+			$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+			$this->assert_shows( 'first', $first );
+			$this->assert_shows( 'first', $second );
+			$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+		}
+	}
+
+	public function test_duplicate_that_follows_the_path_of_an_image_is_never_left_public(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->create_duplicate( $first );
+		add_action(
+			'updated_post_meta',
+			static function ( $meta_id, $post_id, $key, $value ) use ( $first, $second ): void {
+				if ( $first === (int) $post_id && '_wp_attached_file' === $key ) {
+					update_post_meta( $second, $key, $value );
+				}
+			},
+			10,
+			4
+		);
+
+		foreach ( array( 1, 2 ) as $round ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+			$this->assertSame( array(), $this->list_files( '/2026/01' ), "Round $round." );
+			$this->assert_shows( 'first', $second );
+			$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+			$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ), "Round $round." );
+			$this->assert_shows( 'first', $second );
+		}
+	}
+
+	/**
+	 * @dataProvider provide_images_with_a_duplicate
+	 */
+	public function test_original_that_the_metadata_does_not_list_follows_an_image_with_a_duplicate( array $restricted ): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+		$ids   = array( 'image' => $first, 'duplicate' => $this->create_duplicate( $first ) );
+
+		foreach ( $restricted as $name ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $ids[ $name ] ) );
+			$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		}
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $ids[ $restricted[0] ] ) );
+		$this->assertSame( array( 'photo-scaled.jpg', 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function provide_images_with_a_duplicate(): array {
+		return array(
+			'only the image'     => array( array( 'image' ) ),
+			'only the duplicate' => array( array( 'duplicate' ) ),
+			'both'               => array( array( 'image', 'duplicate' ) ),
+		);
+	}
+
+	/**
+	 * @dataProvider provide_edited_duplicates
+	 */
+	public function test_edited_image_and_its_duplicate_get_all_their_files_back( bool $is_duplicate_edited ): void {
+		$first  = $this->create_real_image();
+		$second = $this->create_duplicate( $first );
+		$files  = $this->list_files( '/2026/01' );
+		$edited = $is_duplicate_edited ? $second : $first;
+		$other  = $is_duplicate_edited ? $first : $second;
+		$this->use_image_editor( $edited, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $edited ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $edited ) );
+
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+		$this->assertSame( array(), array_diff( $files, $this->list_files( '/2026/01' ) ) );
+		$this->assertFileExists( get_attached_file( $other ) );
+
+		$this->use_image_editor( $edited, array( 'do' => 'restore' ) );
+		$this->assertStringEndsWith( '/2026/01/photo.jpg', get_attached_file( $edited ) );
+		$this->assertFileExists( get_attached_file( $edited ) );
+	}
+
+	public function provide_edited_duplicates(): array {
+		return array(
+			'the image is edited'     => array( false ),
+			'the duplicate is edited' => array( true ),
+		);
+	}
+
+	public function test_older_one_of_two_identical_images_gets_its_original_back_when_it_was_edited(): void {
+		$first  = $this->create_real_image();
+		$second = $this->create_duplicate( $first );
+		$this->store_file_sizes( $first );
+		$this->store_file_sizes( $second );
+		rmfa_set_file_as_protected( $first );
+		wp_mkdir_p( $this->uploads . "/.protected/2026/01/attachment-$second" );
+		foreach ( $this->list_files( '/.protected/2026/01' ) as $name ) {
+			copy( $this->uploads . "/.protected/2026/01/$name", $this->uploads . "/.protected/2026/01/attachment-$second/$name" );
+		}
+		update_attached_file( $second, $this->uploads . "/.protected/2026/01/attachment-$second/photo.jpg" );
+		update_post_meta( $second, '_restricted_file', '1' );
+		$this->use_image_editor( $first, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+		$this->assertContains( 'photo.jpg', $this->list_files( '/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_earlier_restrictions
+	 */
+	public function test_image_can_be_made_public_when_only_its_duplicate_has_the_current_file_sizes( bool $was_restricted ): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->create_duplicate( $first );
+		if ( $was_restricted ) {
+			rmfa_set_file_as_protected( $first );
+			rmfa_set_file_as_unprotected( $first );
+		}
+		foreach ( array( 'photo.jpg', 'photo-300x200.jpg' ) as $name ) {
+			file_put_contents( $this->uploads . '/2026/01/' . $name, "smaller $name" );
+		}
+		$this->store_file_sizes( $first );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'smaller', $first );
+		$this->assert_shows( 'smaller', $second );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_stored_sizes
+	 */
+	public function test_image_in_the_uploads_folder_can_be_made_public_when_a_month_has_the_same_picture( array $image_with_sizes ): void {
+		$metadata = array( 'sizes' => array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ) ) );
+		$files    = array( 'photo-300x200.jpg', 'photo.jpg' );
+		$first    = $this->create_attachment( 'photo.jpg', $metadata, array(), $files, '' );
+		$second   = $this->create_attachment( 'photo.jpg', $metadata, array(), $files );
+		if ( in_array( 'first', $image_with_sizes, true ) ) {
+			file_put_contents( $this->uploads . '/photo.jpg', 'before it was optimized' );
+			$this->store_file_sizes( $first );
+			file_put_contents( $this->uploads . '/photo.jpg', 'photo.jpg' );
+		}
+		$this->store_file_sizes( $second );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( $files, $this->list_files( '' ) );
+		$this->assertSame( $files, $this->list_files( '/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_restriction_states
+	 */
+	public function test_image_without_stored_sizes_can_be_made_public_after_a_newer_copy_of_it_was_repaired( bool $is_restricted ): void {
+		$first  = $this->create_same_named_image( 'same' );
+		$second = $this->share_file_like_an_older_version( $first, true, 'same', array( 'same' ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+		if ( $is_restricted ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		}
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assert_shows( 'same', $first );
+		$this->assert_shows( 'same', $second );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function test_original_known_to_belong_to_an_image_with_its_own_folder_is_not_used(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-scaled.jpg' ) );
+		rmfa_set_file_as_protected( $second );
+		$this->move_files( "/.protected/2026/01/attachment-$second", '/.protected/2026/01' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo-scaled.jpg' );
+		$this->unrestrict_like_an_older_version( $first );
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assertStringEndsWith( "/attachment-$first", dirname( get_attached_file( $first ) ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assertSame( array( 'photo-scaled.jpg' ), $this->list_files( '/2026/01' ) );
+		$this->assert_shows( 'first', $first );
+	}
+
+	public function test_original_known_to_belong_to_a_newer_image_with_its_own_folder_is_not_used(): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-scaled.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_same_named_image( 'second' );
+		$this->store_file_sizes( $second );
+		rmfa_set_file_as_protected( $second );
+		$folder = $this->uploads . "/.protected/2026/01/attachment-$second";
+		wp_mkdir_p( $folder );
+		foreach ( array( 'photo.jpg', 'photo-300x200.jpg' ) as $name ) {
+			copy( dirname( get_attached_file( $second ) ) . "/$name", "$folder/$name" );
+		}
+		copy( "$folder/photo.jpg", $this->uploads . '/.protected/2026/01/photo.jpg' );
+		update_attached_file( $second, "$folder/photo.jpg" );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( array( 'photo-scaled.jpg' ), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function test_file_that_an_older_version_did_not_move_back_is_not_used_for_another_image(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second one', array( 'second one' ) );
+		$this->unrestrict_like_an_older_version( $first );
+		array_map( 'unlink', glob( $this->uploads . '/2026/01/*.jpg' ) );
+
+		$this->assertFalse( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_steps_with_a_scaled_image_that_lost_its_original
+	 */
+	public function test_older_scaled_image_without_its_original_never_uses_a_newer_image( bool $was_moved_back, array $steps ): void {
+		$scaled = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg' ) );
+		rmfa_set_file_as_protected( $scaled );
+		$small = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $small );
+		if ( $was_moved_back ) {
+			rename( $this->uploads . '/.protected/2026/01/photo.jpg', $this->uploads . '/2026/01/photo.jpg' );
+		}
+
+		foreach ( $steps as list( $name, $restrict ) ) {
+			$attachment_id = 'scaled' === $name ? $scaled : $small;
+			$this->assertTrue( $restrict ? rmfa_set_file_as_protected( $attachment_id ) : rmfa_set_file_as_unprotected( $attachment_id ) );
+		}
+
+		$this->assertNotContains( 'photo.jpg', array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assertSame( 'photo.jpg', file_get_contents( get_attached_file( $small ) ) );
+	}
+
+	public function provide_steps_with_a_scaled_image_that_lost_its_original(): array {
+		return array(
+			'an older version published the small image' => array( true, array( array( 'scaled', false ), array( 'scaled', true ), array( 'scaled', false ), array( 'small', false ), array( 'small', true ) ) ),
+			'small image made public first'              => array( false, array( array( 'small', false ), array( 'scaled', false ), array( 'small', true ) ) ),
+		);
+	}
+
+	public function test_original_that_the_metadata_does_not_list_is_not_left_behind_when_a_newer_image_has_its_name(): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_same_named_image( 'second' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( 'photo.jpg', file_get_contents( dirname( get_attached_file( $first ) ) . '/photo.jpg' ) );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function test_original_that_an_older_version_left_public_is_not_used_for_an_older_image(): void {
+		$first = $this->create_attachment( 'photo-rotated.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-rotated.jpg', 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg' ) );
+		rmfa_set_file_as_protected( $second );
+		$this->assertSame( $this->uploads . '/.protected/2026/01/photo-scaled.jpg', get_attached_file( $second ) );
+		file_put_contents( $this->uploads . '/2026/01/photo.jpg', 'original of the second image' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( 'photo.jpg', file_get_contents( dirname( get_attached_file( $first ) ) . '/photo.jpg' ) );
+		$this->assertSame( 'original of the second image', file_get_contents( $this->uploads . '/2026/01/photo.jpg' ) );
+	}
+
+	public function provide_scaled_images(): array {
+		return array(
+			'a monthly folder'              => array( '/2026/01' ),
+			'the uploads folder'            => array( '' ),
+			'edited, in a monthly folder'   => array( '/2026/01', 'photo-scaled-e1700000000001.jpg' ),
+			'edited, in the uploads folder' => array( '', 'photo-scaled-e1700000000001.jpg' ),
+		);
+	}
+
+	public function test_original_that_the_metadata_does_not_list_moves_with_an_edited_image(): void {
+		$names         = array( 'photo-scaled-e1700000000001.jpg', 'photo-scaled.jpg', 'photo.jpg' );
+		$backup_sizes  = array( 'full-orig' => array( 'file' => 'photo-scaled.jpg', 'width' => 1200, 'height' => 800 ) );
+		$attachment_id = $this->create_attachment( $names[0], array(), $backup_sizes, $names );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+		$this->assertSame( $names, $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_original_that_the_metadata_does_not_list_stays_for_a_duplicate_of_a_restricted_image(): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$this->create_duplicate( $first );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		foreach ( array( '/2026/01', '/.protected/2026/01' ) as $folder ) {
+			$this->assertSame( array( 'photo-scaled.jpg', 'photo.jpg' ), $this->list_files( $folder ) );
+		}
+	}
+
+	public function test_scaled_image_that_lost_its_original_shares_folders_with_an_image_of_that_name(): void {
+		$scaled = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg' ) );
+		$small  = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ) );
+		foreach ( array( $small, $scaled ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+		}
+		$this->assertSame( array( 'photo-scaled.jpg', 'photo.jpg' ), $this->list_files( '/.protected/2026/01' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $small ) );
+		$this->assertSame( array( 'photo-scaled.jpg' ), $this->list_files( '/.protected/2026/01' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $scaled ) );
+		$this->assertSame( array( 'photo-scaled.jpg', 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_repaired_images
+	 */
+	public function test_original_of_a_restricted_image_is_not_used_for_an_older_one_that_lost_its_own( ?callable $leave_original ): void {
+		$first = $this->create_attachment( 'photo-scaled.jpg', array(), array(), array( 'photo-scaled.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-scaled.jpg', 'photo.jpg' ) );
+		file_put_contents( $this->uploads . '/2026/01/photo-scaled.jpg', 'second' );
+		rmfa_set_file_as_protected( $second );
+		rename( get_attached_file( $second ), $this->uploads . '/2026/01/photo-scaled.jpg' );
+		rename( dirname( get_attached_file( $second ) ) . '/photo.jpg', $this->uploads . '/.protected/2026/01/photo.jpg' );
+		update_attached_file( $second, $this->uploads . '/.protected/2026/01/photo-scaled.jpg' );
+		if ( null !== $leave_original ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+			$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+			$leave_original( dirname( get_attached_file( $second ) ) . '/photo.jpg', $this->uploads . '/.protected/2026/01/photo.jpg' );
+		}
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertNotContains( 'photo.jpg', array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assertSame( 'photo-scaled.jpg', file_get_contents( get_attached_file( $first ) ) );
+	}
+
+	public function provide_repaired_images(): array {
+		return array(
+			'not repaired yet'                        => array( null ),
+			'repaired, with a copy in the old folder' => array( 'copy' ),
+			'repaired, with its only original there'  => array( 'rename' ),
+		);
+	}
+
+	public function test_sizes_read_from_the_file_of_an_older_image_do_not_make_it_public(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second one' );
+		$this->store_file_sizes( $second );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second one', $second );
+		$this->assertSame( array(), $this->list_files( '/2026/01/*' ) );
+	}
+
+	public function test_sizes_read_from_the_original_of_an_older_image_do_not_make_it_public(): void {
+		$sizes  = array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ) );
+		$first  = $this->create_attachment( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg', 'sizes' => $sizes ), array(), array( 'photo-scaled.jpg', 'photo.jpg', 'photo-300x200.jpg' ) );
+		$second = $this->share_file_like_an_older_version( $first, true, 'second one' );
+		$this->store_file_sizes( $second );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'second one', $second );
+		$this->assertSame( array(), $this->list_files( '/2026/01/*' ) );
+	}
+
+	public function test_sizes_read_from_the_file_of_a_newer_image_do_not_take_it_away(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second one' );
+		$this->store_file_sizes( $second );
+		$this->unrestrict_like_an_older_version( $first );
+		delete_post_meta( $first, '_rmfa_has_own_public_files' );
+		$this->store_file_sizes( $first );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'second one', $second );
+	}
+
+	public function test_file_of_an_older_image_with_its_own_folder_is_not_used_for_a_newer_one_without_files(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->share_file_like_an_older_version( $first, true );
+		array_map( 'unlink', glob( $this->uploads . '/2026/01/*.jpg' ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assertFalse( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	public function test_document_without_its_file_never_gets_a_newer_restricted_one(): void {
+		$ids = array();
+		foreach ( array( 'first', 'second one' ) as $content ) {
+			$ids[ $content ] = $this->create_attachment( 'report.pdf', array( 'filesize' => strlen( $content ) ), array(), array() );
+			file_put_contents( $this->uploads . '/2026/01/report.pdf', $content );
+			$this->assertTrue( rmfa_set_file_as_protected( $ids[ $content ] ) );
+			if ( 'first' === $content ) {
+				rmfa_set_file_as_unprotected( $ids['first'] );
+				delete_post_meta( $ids['first'], '_rmfa_has_own_public_files' );
+				unlink( $this->uploads . '/2026/01/report.pdf' );
+			}
+		}
+
+		rmfa_set_file_as_protected( $ids['first'] );
+		rmfa_set_file_as_unprotected( $ids['first'] );
+
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assertSame( 'second one', file_get_contents( get_attached_file( $ids['second one'] ) ) );
+	}
+
+	/**
+	 * @dataProvider provide_stored_document_sizes
+	 */
+	public function test_older_document_without_its_file_gets_its_protected_one( array $first_size, array $second_size ): void {
+		$first = $this->create_attachment( 'report.pdf', $first_size, array(), array() );
+		file_put_contents( $this->uploads . '/2026/01/report.pdf', 'first' );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_attachment( 'report.pdf', $second_size, array(), array() );
+		update_attached_file( $second, get_attached_file( $first ) );
+		update_post_meta( $second, '_restricted_file', '1' );
+		update_attached_file( $first, $this->uploads . '/2026/01/report.pdf' );
+		delete_post_meta( $first, '_restricted_file' );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assertStringEndsWith( "/attachment-$first/report.pdf", get_attached_file( $first ) );
+		$this->assertSame( 'first', file_get_contents( get_attached_file( $first ) ) );
+	}
+
+	public function provide_stored_document_sizes(): array {
+		return array(
+			'size of the newer one was read from the same file' => array( array( 'filesize' => 5 ), array( 'filesize' => 5 ) ),
+			'only the newer one has a size'                     => array( array(), array( 'filesize' => 5 ) ),
+			'outdated size'                                     => array( array( 'filesize' => 99 ), array( 'filesize' => 10 ) ),
+		);
+	}
+
+	/**
+	 * @dataProvider provide_images_that_lost_an_original
+	 */
+	public function test_image_that_lost_its_original_does_not_go_back_next_to_another_image_of_that_name( string $file, array $metadata, array $backup_sizes ): void {
+		$first = $this->create_attachment( $file, $metadata, $backup_sizes, array( $file, 'photo-600x400.jpg' ) );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_same_named_image( 'second' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( $this->uploads . "/2026/01/attachment-$first/$file", get_attached_file( $first ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function provide_images_that_lost_an_original(): array {
+		$sizes = array( 'large' => array( 'file' => 'photo-600x400.jpg', 'width' => 600, 'height' => 400, 'filesize' => 17 ) );
+
+		return array(
+			'scaled image'                    => array( 'photo-scaled.jpg', array( 'original_image' => 'photo.jpg' ), array() ),
+			'edited image with a stored size' => array( 'photo-e1700000000001.jpg', array( 'sizes' => $sizes ), array( 'full-orig' => array( 'file' => 'photo.jpg', 'width' => 1200, 'height' => 800, 'filesize' => 99 ) ) ),
+		);
+	}
+
+	public function test_image_goes_back_to_its_duplicate_when_an_older_version_left_the_original_public(): void {
+		$first  = $this->create_attachment( 'photo-rotated.jpg', array( 'original_image' => 'photo.jpg' ), array(), array( 'photo-rotated.jpg', 'photo.jpg' ) );
+		$second = $this->create_duplicate( $first );
+		$this->restrict_like_an_older_version( $first, array( 'photo.jpg' ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assertSame( $this->uploads . '/2026/01/photo-rotated.jpg', get_attached_file( $first ) );
+		$this->assertFileExists( get_attached_file( $second ) );
+		$this->assertSame( array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	/**
+	 * @dataProvider provide_edited_duplicates
+	 */
+	public function test_edited_image_and_its_duplicate_can_be_restored_after_both_were_restricted( bool $is_duplicate_edited ): void {
+		$first  = $this->create_real_image();
+		$second = $this->create_duplicate( $first );
+		$edited = $is_duplicate_edited ? $second : $first;
+		$other  = $is_duplicate_edited ? $first : $second;
+		$this->use_image_editor( $edited, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
+
+		foreach ( array( $other, $edited ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+		}
+		$this->assertSame( array(), $this->list_files( '/2026/01' ) );
+		foreach ( array( $other, $edited ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+		}
+
+		$this->use_image_editor( $edited, array( 'do' => 'restore' ) );
+		$this->assertSame( $this->uploads . '/2026/01/photo.jpg', get_attached_file( $edited ) );
+		$this->assertFileExists( get_attached_file( $edited ) );
+		$this->assertFileExists( get_attached_file( $other ) );
+	}
+
+	public function test_image_can_be_made_public_when_only_its_restricted_duplicate_has_the_current_file_sizes(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->create_duplicate( $first );
+		foreach ( array( 'photo.jpg', 'photo-300x200.jpg' ) as $name ) {
+			file_put_contents( $this->uploads . '/2026/01/' . $name, "smaller $name" );
+		}
+		$this->store_file_sizes( $first );
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'smaller', $second );
+		$this->assertSame( array( 'photo-300x200.jpg', 'photo.jpg' ), $this->list_files( '/2026/01' ) );
+	}
+
+	public function test_public_file_of_an_older_document_is_not_used_for_a_newer_one(): void {
+		$ids = array();
+		foreach ( array( 'first', 'second', 'third' ) as $content ) {
+			if ( 'third' === $content ) {
+				wp_delete_attachment( $ids['first'], true );
+			}
+			$ids[ $content ] = $this->create_attachment( 'report.pdf', array(), array(), array() );
+			file_put_contents( $this->uploads . '/2026/01/report.pdf', $content );
+			$this->assertTrue( rmfa_set_file_as_protected( $ids[ $content ] ) );
+		}
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $ids['second'] ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $ids['third'] ) );
+		$this->assertSame( 'third', file_get_contents( get_attached_file( $ids['third'] ) ) );
+
+		wp_delete_attachment( $ids['third'], true );
+		$this->assertSame( 'second', file_get_contents( get_attached_file( $ids['second'] ) ) );
+	}
+
+	/**
+	 * @dataProvider provide_images_without_files
+	 */
+	public function test_image_without_files_never_gets_the_ones_of_a_newer_restricted_image( array $image_with_sizes, bool $is_public_since_older_version ): void {
+		$first = $this->create_same_named_image( 'first' );
+		if ( in_array( 'first', $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $first );
+		}
+		rmfa_set_file_as_protected( $first );
+		if ( $is_public_since_older_version ) {
+			$this->move_files( '/.protected/2026/01', '/2026/01' );
+			$this->unrestrict_like_an_older_version( $first );
+		} else {
+			rmfa_set_file_as_unprotected( $first );
+		}
+		array_map( 'unlink', glob( $this->uploads . '/2026/01/*.jpg' ) );
+		$second = $this->create_same_named_image( 'second' );
+		if ( in_array( 'second', $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $second );
+		}
+		$this->assertTrue( rmfa_set_file_as_protected( $second ) );
+
+		rmfa_set_file_as_protected( $first );
+		$this->assertSame( array(), $this->list_files( "/.protected/2026/01/attachment-$first" ) );
+		rmfa_set_file_as_unprotected( $first );
+
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function provide_images_without_files(): array {
+		return array(
+			'no stored sizes'                               => array( array(), false ),
+			'stored sizes'                                  => array( array( 'first', 'second' ), false ),
+			'made public by an older version, stored sizes' => array( array( 'second' ), true ),
+		);
+	}
+
+	public function test_image_whose_files_moved_with_its_duplicate_gets_a_copy_when_it_is_restricted_again(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->create_duplicate( $first );
+		rmfa_set_file_as_protected( $first );
+		rmfa_set_file_as_unprotected( $first );
+		rmfa_set_file_as_protected( $second );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $second ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assertStringContainsString( '/.protected/', get_attached_file( $first ) );
+	}
+
+	public function test_url_lookup_does_not_need_access_to_the_filesystem_api(): void {
+		$attachment_id = $this->create_same_named_image( 'first' );
+		unset( $GLOBALS['wp_filesystem'] );
+
+		$this->assertSame( $attachment_id, attachment_url_to_postid( wp_upload_dir()['url'] . '/photo-300x200.jpg' ) );
+		$this->assertSame( 0, attachment_url_to_postid( 'https://example.org/other-300x200.jpg' ) );
+		$this->assertArrayNotHasKey( 'wp_filesystem', $GLOBALS );
+	}
+
+	public function test_link_to_a_restricted_image_still_leads_to_it_when_it_has_a_duplicate(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->create_duplicate( $first );
+		$url = str_replace( '.jpg', '-300x200.jpg', wp_get_attachment_url( $first ) );
+
+		rmfa_set_file_as_protected( $first );
+
+		$this->assertSame( $first, attachment_url_to_postid( $url ) );
+	}
+
+	/**
+	 * @dataProvider provide_restriction_orders
+	 */
+	public function test_same_picture_uploaded_twice_is_never_public_after_both_are_restricted_again( bool $is_older_first ): void {
+		$first = $this->create_same_named_image( 'same' );
+		$this->store_file_sizes( $first );
+		$second = $this->share_file_like_an_older_version( $first, true, 'same' );
+		wp_update_attachment_metadata( $second, wp_get_attachment_metadata( $first, true ) );
+
+		foreach ( $is_older_first ? array( $first, $second ) : array( $second, $first ) as $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+			$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+			$this->assert_shows( 'same', $first );
+			$this->assert_shows( 'same', $second );
+		}
+
+		$this->assertNotSame( get_attached_file( $first ), get_attached_file( $second ) );
+		$this->assertSame( array(), array_merge( $this->list_files( '/2026/01' ), $this->list_files( '/2026/01/*' ) ) );
+	}
+
+	public function test_older_image_can_be_unrestricted_after_the_public_files_of_the_newer_one_were_deleted(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->share_file_like_an_older_version( $first, false );
+		unlink( $this->uploads . '/2026/01/photo.jpg' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assert_shows( 'first', $first );
+		$this->assert_shows( 'first', $second );
+	}
+
+	public function test_public_file_of_an_image_is_found_when_images_of_two_months_share_a_protected_file(): void {
+		$ids = array();
+		foreach ( array( '/2025/12', '/2026/01' ) as $folder ) {
+			$ids[ $folder ] = $this->create_attachment( 'photo.jpg', array(), array(), array( 'photo.jpg' ), $folder );
+			file_put_contents( $this->uploads . "$folder/photo.jpg", $folder );
+			rmfa_set_file_as_protected( $ids[ $folder ] );
+			update_attached_file( $ids[ $folder ], $this->uploads . '/.protected/photo.jpg' );
+		}
+		rename( $this->uploads . '/.protected/2025/12/photo.jpg', $this->uploads . '/2025/12/photo.jpg' );
+		rename( $this->uploads . '/.protected/2026/01/photo.jpg', $this->uploads . '/.protected/photo.jpg' );
+
+		foreach ( $ids as $folder => $attachment_id ) {
+			$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+			$this->assertSame( $folder, file_get_contents( get_attached_file( $attachment_id ) ) );
+		}
+	}
+
+	/**
+	 * @dataProvider provide_earlier_restrictions
+	 */
+	public function test_protected_file_of_unknown_origin_is_not_used( bool $was_restricted ): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		if ( $was_restricted ) {
+			rmfa_set_file_as_protected( $first );
+			rmfa_set_file_as_unprotected( $first );
+			delete_post_meta( $first, '_rmfa_has_own_public_files' );
+		} else {
+			wp_update_attachment_metadata( $first, array( 'file' => '2026/01/photo.jpg', 'width' => 1200, 'height' => 800 ) );
+		}
+		$second = self::factory()->attachment->create( array( 'post_mime_type' => 'image/jpeg' ) );
+		update_attached_file( $second, get_attached_file( $first ) );
+		wp_mkdir_p( $this->uploads . '/.protected/2026/01' );
+		file_put_contents( $this->uploads . '/.protected/2026/01/photo.jpg', 'unknown' );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first, array( 'photo.jpg' ) );
+		$this->assertFileDoesNotExist( $this->uploads . '/2026/01/photo.jpg' );
+	}
+
+	public function provide_earlier_restrictions(): array {
+		return array(
+			'restricted before' => array( true ),
+			'never restricted'  => array( false ),
+		);
+	}
+
+	public function test_public_size_of_another_image_is_not_used(): void {
+		$first = $this->create_same_named_image( 'first', 'photo-1.jpg' );
+		rmfa_set_file_as_protected( $first );
+		$second = $this->create_same_named_image( 'second' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+
+		$this->assert_shows( 'first', $first, array( 'photo-1.jpg', 'photo-300x200.jpg' ) );
+		$this->assert_shows( 'second', $second );
+	}
+
+	public function test_public_file_of_another_image_is_copied_when_it_is_the_same_picture(): void {
+		$first = $this->create_same_named_image( 'first' );
+		$this->store_file_sizes( $first );
+		$second = $this->restrict_and_create_same_named_image( $first, 'first', array( 'photo.jpg' ) );
+		file_put_contents( $this->uploads . '/.protected/2026/01/photo.jpg', 'changed' );
+
+		$this->assertTrue( rmfa_set_file_as_unprotected( $first ) );
+		$this->assertTrue( rmfa_set_file_as_protected( $first ) );
+
+		$this->assert_shows( 'first', $first, array( 'photo.jpg' ) );
+		$this->assert_shows( 'first', $second );
+	}
+
+	/**
+	 * @dataProvider provide_failing_filesystems
+	 */
+	public function test_all_files_stay_where_they_are_when_one_cannot_be_moved( string $failure, bool $is_restricted ): void {
+		$attachment_id = $this->create_same_named_image( 'first' );
+		if ( $is_restricted ) {
+			$this->share_file_like_an_older_version( $attachment_id, false );
+		}
+		$before = array( $this->read_all_files(), get_attached_file( $attachment_id ), wp_get_attachment_metadata( $attachment_id, true ) );
+		$block  = $this->block_moves( $failure );
+
+		$this->assertFalse( $is_restricted ? rmfa_set_file_as_unprotected( $attachment_id ) : rmfa_set_file_as_protected( $attachment_id ) );
+
+		$this->assertSame( $before, array( $this->read_all_files(), get_attached_file( $attachment_id ), wp_get_attachment_metadata( $attachment_id, true ) ) );
+		$this->assertSame( $is_restricted, rmfa_is_media_restricted( $attachment_id ) );
+
+		$block( false );
+		$this->assertTrue( $is_restricted ? rmfa_set_file_as_unprotected( $attachment_id ) : rmfa_set_file_as_protected( $attachment_id ) );
+		$this->assert_shows( 'first', $attachment_id );
+	}
+
+	public function provide_failing_filesystems(): array {
+		return array(
+			'a size cannot be moved'            => array( 'size', false ),
+			'the main file cannot be moved'     => array( 'main file', false ),
+			'the source cannot be removed'      => array( 'source stays', false ),
+			'the disk is full for a size'       => array( 'disk full for a size', true ),
+			'the disk is full for the main file' => array( 'disk full for the main file', true ),
+		);
+	}
+
+	/**
+	 * @dataProvider provide_free_and_taken_names
+	 */
+	public function test_move_that_was_interrupted_can_be_repeated( bool $is_name_taken ): void {
+		$first         = $is_name_taken ? $this->create_same_named_image( 'first' ) : 0;
+		$attachment_id = $is_name_taken ? $this->restrict_and_create_same_named_image( $first, 'second' ) : $this->create_same_named_image( 'second' );
+
+		foreach ( array( 'rmfa_set_file_as_protected', 'rmfa_set_file_as_unprotected' ) as $set_restriction ) {
+			$block = $this->block_moves( 'interrupted' );
+			try {
+				$set_restriction( $attachment_id );
+				$this->fail( 'The move was not interrupted.' );
+			} catch ( RuntimeException $exception ) {
+				$this->assertSame( 'Interrupted.', $exception->getMessage() );
+			}
+			$block( false );
+
+			$this->assertTrue( $set_restriction( $attachment_id ) );
+			$this->assert_shows( 'second', $attachment_id );
+		}
+
+		$this->assertSame( $is_name_taken ? array( 'photo-300x200.jpg', 'photo.jpg' ) : array(), $this->list_files( '/.protected/2026/01' ) );
+	}
+
+	public function provide_free_and_taken_names(): array {
+		return array(
+			'free name'  => array( false ),
+			'taken name' => array( true ),
+		);
+	}
+
+	public function test_failed_automatic_restriction_does_not_run_inside_a_later_restriction(): void {
+		$attachment_id = $this->create_attachment( 'photo.jpg', array( 'width' => 100, 'height' => 100 ), array(), array( 'photo.jpg' ) );
+		( new AttachmentsAutoRestrict() )->initialize();
+		update_post_meta( $attachment_id, '_rmfa_pending_auto_restrict', '1' );
+
+		$this->assertTrue( rmfa_set_file_as_protected( $attachment_id ) );
+
+		$this->assertSame( $this->uploads . '/.protected/2026/01/photo.jpg', get_attached_file( $attachment_id ) );
+		$this->assertTrue( rmfa_set_file_as_unprotected( $attachment_id ) );
+		$this->assertSame( $this->uploads . '/2026/01/photo.jpg', get_attached_file( $attachment_id ) );
+	}
+
+	public function test_image_is_not_marked_as_restricted_when_its_file_cannot_be_moved(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+		$attachment_id = $this->create_same_named_image( 'first' );
+		$url           = wp_get_attachment_url( $attachment_id );
+		$block_moves   = $this->block_moves();
+
+		$this->assertSame( 500, $this->request_restriction( $attachment_id, true ) );
+		$this->assertFalse( rmfa_is_media_restricted( $attachment_id ) );
+		$this->assertSame( '', get_post_meta( $attachment_id, '_original_file_path', true ) );
+		$this->assertSame( $url, wp_get_attachment_url( $attachment_id ) );
+		$this->assert_shows( 'first', $attachment_id );
+
+		$block_moves( false );
+		$this->assertSame( 200, $this->request_restriction( $attachment_id, true ) );
+		$this->assertSame( 200, $this->request_restriction( $attachment_id, true ) );
+		$url = wp_get_attachment_url( $attachment_id );
+
+		$block_moves( true );
+		$this->assertSame( 500, $this->request_restriction( $attachment_id, false ) );
+		$this->assertTrue( rmfa_is_media_restricted( $attachment_id ) );
+		$this->assertSame( $url, wp_get_attachment_url( $attachment_id ) );
+		$this->assert_shows( 'first', $attachment_id );
+
+		$block_moves( false );
+		$this->assertSame( 200, $this->request_restriction( $attachment_id, false ) );
+		$this->assertSame( 200, $this->request_restriction( $attachment_id, false ) );
+	}
+
+	public function test_metadata_keeps_the_real_folder_when_wordpress_writes_the_public_one(): void {
+		$first  = $this->create_same_named_image( 'first' );
+		$second = $this->restrict_and_create_same_named_image( $first, 'second' );
+		$public = wp_get_attachment_metadata( $second, true );
+		rmfa_set_file_as_protected( $second );
+
+		$this->assertSame( wp_get_attachment_metadata( $second, true )['file'], ( new AttachmentsAutoRestrict() )->fix_protected_metadata( $public, $second )['file'] );
+	}
+
+	private function create_same_named_image( string $content, string $file = 'photo.jpg' ): int {
+		$sizes         = array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ) );
+		$attachment_id = $this->create_attachment( $file, array( 'sizes' => $sizes ), array(), array() );
+		foreach ( array( $file, 'photo-300x200.jpg' ) as $name ) {
+			file_put_contents( $this->uploads . '/2026/01/' . $name, "$content $name" );
+		}
+
+		return $attachment_id;
+	}
+
+	private function create_duplicate( int $attachment_id ): int {
+		$duplicate_id = self::factory()->attachment->create( array( 'post_mime_type' => 'image/jpeg' ) );
+		update_attached_file( $duplicate_id, get_attached_file( $attachment_id ) );
+		wp_update_attachment_metadata( $duplicate_id, wp_get_attachment_metadata( $attachment_id, true ) );
+
+		return $duplicate_id;
+	}
+
+	private function restrict_and_create_same_named_image( int $attachment_id, string $content, array $taken_names = array( 'photo-1.jpg', 'photo-300x200.jpg', 'photo.jpg' ) ): int {
+		rmfa_set_file_as_protected( $attachment_id );
+		foreach ( array_diff( $this->list_files( '/.protected/2026/01' ), $taken_names ) as $name ) {
+			unlink( $this->uploads . '/.protected/2026/01/' . $name );
+		}
+
+		return $this->create_same_named_image( $content );
+	}
+
+	private function share_file_like_an_older_version( int $attachment_id, bool $has_public_sizes, string $content = 'second', array $image_with_sizes = array() ): int {
+		$other_id = $this->restrict_and_create_same_named_image( $attachment_id, $content );
+		if ( in_array( $content, $image_with_sizes, true ) ) {
+			$this->store_file_sizes( $other_id );
+		}
+		rmfa_set_file_as_protected( $other_id );
+		foreach ( array( 'photo.jpg', 'photo-300x200.jpg' ) as $name ) {
+			rename( dirname( get_attached_file( $other_id ) ) . '/' . $name, $this->uploads . '/2026/01/' . $name );
+		}
+		if ( ! $has_public_sizes ) {
+			unlink( $this->uploads . '/2026/01/photo-300x200.jpg' );
+		}
+		update_attached_file( $other_id, $this->uploads . '/.protected/2026/01/photo.jpg' );
+
+		return $other_id;
+	}
+
+	private function unrestrict_like_an_older_version( int $attachment_id ): void {
+		$metadata         = wp_get_attachment_metadata( $attachment_id, true );
+		$metadata['file'] = '2026/01/photo.jpg';
+		update_attached_file( $attachment_id, $this->uploads . '/2026/01/photo.jpg' );
+		wp_update_attachment_metadata( $attachment_id, $metadata );
+		foreach ( array( '_restricted_file', '_original_file_path', '_original_sizes_paths' ) as $key ) {
+			delete_post_meta( $attachment_id, $key );
+		}
+	}
+
+	private function store_file_sizes( int $attachment_id ): void {
+		$metadata = wp_get_attachment_metadata( $attachment_id, true );
+		$folder   = dirname( get_attached_file( $attachment_id ) );
+
+		$metadata['filesize'] = filesize( get_attached_file( $attachment_id ) );
+		foreach ( $metadata['sizes'] as $size => $size_info ) {
+			$metadata['sizes'][ $size ]['filesize'] = filesize( $folder . '/' . $size_info['file'] );
+		}
+		wp_update_attachment_metadata( $attachment_id, $metadata );
+	}
+
+	private function move_files( string $from, string $to ): void {
+		foreach ( $this->list_files( $from ) as $name ) {
+			rename( $this->uploads . "$from/$name", $this->uploads . "$to/$name" );
+		}
+	}
+
+	private function read_all_files(): array {
+		$paths = array_merge( array(), ...array_map( fn( string $pattern ): array => glob( $this->uploads . $pattern ), array( '/2026/01/*', '/2026/01/*/*', '/.protected/2026/01/*', '/.protected/2026/01/*/*' ) ) );
+
+		return array_combine( $paths, array_map( static fn( string $path ): string => is_file( $path ) ? file_get_contents( $path ) : '', $paths ) );
+	}
+
+	private function create_post_with( int $attachment_id ): int {
+		$url  = wp_get_attachment_url( $attachment_id );
+		$post = self::factory()->post->create( array( 'post_content' => '<img src="' . $url . '"><img src="' . str_replace( '.jpg', '-300x200.jpg', $url ) . '">' ) );
+		update_post_meta( $attachment_id, '_rmfa_used_in_posts', array( $post ) );
+
+		return $post;
+	}
+
+	private function assert_shows( string $content, int $attachment_id, array $names = array( 'photo-300x200.jpg', 'photo.jpg' ) ): void {
+		foreach ( $names as $name ) {
+			$this->assertSame( "$content $name", file_get_contents( dirname( get_attached_file( $attachment_id ) ) . '/' . $name ) );
+		}
+	}
+
+	private function assert_content_links_to( string $content, int $post_id ): void {
+		preg_match_all( '~/uploads(/[^"]+)~', get_post( $post_id )->post_content, $matches );
+		$files = array_map( fn( string $path ): string => file_get_contents( $this->uploads . $path ), $matches[1] );
+
+		$this->assertSame( array( "$content photo.jpg", "$content photo-300x200.jpg" ), $files );
+	}
+
+	private function block_moves( string $failure = 'all' ): callable {
+		Filesystem::get_instance();
+		$filesystem = $GLOBALS['wp_filesystem'];
+		$blocked    = new class( null ) extends WP_Filesystem_Direct {
+			public string $failure;
+			private int $moves = 0;
+			public function move( $source, $destination, $overwrite = false ) {
+				if ( 'interrupted' === $this->failure && 1 === $this->moves++ ) {
+					throw new RuntimeException( 'Interrupted.' );
+				}
+				if ( 'source stays' === $this->failure ) {
+					return copy( $source, $destination );
+				}
+				$is_blocked = 'all' === $this->failure || str_contains( $source, '-300x200' ) === ( array( 'size' => true, 'main file' => false )[ $this->failure ] ?? null );
+
+				return ! $is_blocked && parent::move( $source, $destination, $overwrite );
+			}
+			public function copy( $source, $destination, $overwrite = false, $mode = false ) {
+				if ( str_contains( $source, '-300x200' ) !== ( 'disk full for a size' === $this->failure ) ) {
+					return parent::copy( $source, $destination, $overwrite, $mode );
+				}
+				file_put_contents( $destination, '' );
+				return false;
+			}
+		};
+
+		$blocked->failure = $failure;
+
+		$block = static function ( bool $is_blocked ) use ( $filesystem, $blocked ): void {
+			$GLOBALS['wp_filesystem'] = $is_blocked ? $blocked : $filesystem;
+		};
+		$block( true );
+
+		return $block;
+	}
+
+	private function request_restriction( int $attachment_id, bool $restrict ): int {
+		$request = new WP_REST_Request( 'POST', "/restrict-media-file-access/v1/media/$attachment_id/restrict" );
+		$request->set_body_params( array( 'restrict' => $restrict ) );
+
+		return rest_do_request( $request )->get_status();
 	}
 
 	private function create_attachment( string $file, array $metadata, array $backup_sizes, array $files, string $folder = '/2026/01' ): int {

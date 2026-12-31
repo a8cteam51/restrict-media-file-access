@@ -91,7 +91,7 @@ Stored in `_protected_file_hash` post meta. The hash is generated once when a fi
 2. `AttachmentsProtector::handle_protected_file()` picks up the `protected_file` query var on `template_redirect`.
 3. Extracts hash and optional size suffix from the URL.
 4. Looks up attachment ID via `rmfa_find_attachment_id_by_hash()`.
-5. Resolves the physical file path. Sizes are looked up in the metadata first, because the sizes of scaled, rotated and edited images are not named after the attached file, then by name.
+5. Resolves the physical file path. Sizes are looked up in the metadata first, because the sizes of scaled, rotated and edited images are not named after the attached file, then by name. WordPress keeps a size in the metadata when an edited image is too small for it. `AttachmentsFileManager::get_outdated_sizes()` finds these, and links to them show the edited full-size image.
 
 Links to the originals and pre-edit versions of an image get a `?version=` argument, for example `/protected-files/{hash}?version=original_image`. It does not change the file that is served. It only makes the link unique, so the exact public link can be restored from `_restricted_file_urls_map`.
 

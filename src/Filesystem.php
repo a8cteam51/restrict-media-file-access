@@ -49,10 +49,59 @@ class Filesystem {
 	 *
 	 * @param string $source_path Source file path.
 	 * @param string $destination_path Destination file path.
-	 * @return bool Whether the move was successful.
+	 * @return bool Whether the move was successful. False if the destination exists or the source can't be removed.
 	 */
 	public static function move( string $source_path, string $destination_path ): bool {
-		return self::get_instance()->move( $source_path, $destination_path );
+		if ( self::exists( $destination_path ) ) {
+			return false;
+		}
+
+		$is_moved = self::get_instance()->move( $source_path, $destination_path );
+
+		if ( ! self::exists( $source_path ) ) {
+			return $is_moved;
+		}
+
+		self::delete( $destination_path );
+
+		return false;
+	}
+
+	/**
+	 * Copy a file.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param string $source_path Source file path.
+	 * @param string $destination_path Destination file path.
+	 * @return bool Whether the copy was successful. False if the destination exists.
+	 */
+	public static function copy( string $source_path, string $destination_path ): bool {
+		if ( self::exists( $destination_path ) ) {
+			return false;
+		}
+
+		if ( self::get_instance()->copy( $source_path, $destination_path ) && self::size( $source_path ) === self::size( $destination_path ) ) {
+			return true;
+		}
+
+		self::delete( $destination_path );
+
+		return false;
+	}
+
+	/**
+	 * Get the size of a file.
+	 *
+	 * @since   1.5.2
+	 * @version 1.5.2
+	 *
+	 * @param string $file_path Path to the file.
+	 * @return int The size in bytes. 0 if the file does not exist.
+	 */
+	public static function size( string $file_path ): int {
+		return self::exists( $file_path ) ? (int) self::get_instance()->size( $file_path ) : 0;
 	}
 
 	/**

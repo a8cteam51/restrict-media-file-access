@@ -257,7 +257,7 @@ class AttachmentsAutoRestrict {
 		$protected_prefix = RESTRICT_MEDIA_FILE_ACCESS_PROTECTED_DIR . '/';
 
 		if ( 0 !== strpos( $data['file'], $protected_prefix ) ) {
-			$data['file'] = $protected_prefix . $data['file'];
+			$data['file'] = _wp_relative_upload_path( dirname( $attached_file ) ) . '/' . wp_basename( $data['file'] );
 		}
 
 		if ( empty( $data['filesize'] ) && file_exists( $attached_file ) ) {

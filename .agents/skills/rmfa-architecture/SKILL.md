@@ -111,7 +111,9 @@ Settings live on the WordPress **Media Settings** page (`/wp-admin/options-media
 | Method | Description |
 |--------|-------------|
 | `Filesystem::exists( $path )` | Check if file/dir exists. |
-| `Filesystem::move( $src, $dst )` | Move a file. |
+| `Filesystem::move( $src, $dst )` | Move a file. False if the destination exists or the source can't be removed. |
+| `Filesystem::copy( $src, $dst )` | Copy a file. False if the destination exists. |
+| `Filesystem::size( $path )` | Get the file size in bytes. 0 if the file does not exist. |
 | `Filesystem::delete( $path )` | Delete a file. |
 | `Filesystem::delete_recursive( $path )` | Delete a directory recursively. |
 | `Filesystem::read( $path )` | Read file contents. |

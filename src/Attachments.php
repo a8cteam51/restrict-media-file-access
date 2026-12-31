@@ -271,7 +271,14 @@ class Attachments {
 		$upload_dir = wp_upload_dir();
 		$url_path   = str_replace( $upload_dir['baseurl'], $upload_dir['basedir'], $url );
 
-		// Try direct path match first
+		$is_public = $url_path !== $url && is_file( $url_path );
+
+		// A file that is there now comes before one that was there until it was restricted.
+		$attachment_id = $is_public ? $this->find_by_metadata_basename( $url_path ) : 0;
+		if ( 0 !== $attachment_id ) {
+			return $attachment_id;
+		}
+
 		$attachment_id = $this->find_by_original_file_path( $url_path );
 		if ( 0 !== $attachment_id ) {
 			return $attachment_id;
@@ -279,17 +286,11 @@ class Attachments {
 
 		// Try restricted file URLs map
 		$attachment_id = $this->find_by_restricted_urls_map( $url, $url_path, $upload_dir );
-		if ( 0 !== $attachment_id ) {
+		if ( 0 !== $attachment_id || $is_public ) {
 			return $attachment_id;
 		}
 
-		// Try metadata-based search
-		$attachment_id = $this->find_by_metadata_basename( $url_path );
-		if ( 0 !== $attachment_id ) {
-			return $attachment_id;
-		}
-
-		return 0;
+		return $this->find_by_metadata_basename( $url_path );
 	}
 
 	/**
@@ -325,8 +326,9 @@ class Attachments {
 	private function find_by_metadata_basename( string $url_path ): int {
 		global $wpdb;
 
-		$basename   = wp_basename( $url_path );
-		$target_dir = wp_normalize_path( dirname( $url_path ) );
+		$file_manager = new AttachmentsFileManager();
+		$basename     = wp_basename( $url_path );
+		$target_dir   = wp_normalize_path( dirname( $url_path ) );
 
 		$attachment_ids = $wpdb->get_col(
 			$wpdb->prepare(
@@ -344,7 +346,10 @@ class Attachments {
 				continue;
 			}
 
-			if ( wp_normalize_path( dirname( $attached_file ) ) === $target_dir ) {
+			// The metadata of a crop also names the image it was made from.
+			$names = array( basename( $attached_file ), ...array_values( $file_manager->get_companion_file_names( (int) $attachment_id, (array) wp_get_attachment_metadata( (int) $attachment_id, true ) ) ) );
+
+			if ( wp_normalize_path( dirname( $attached_file ) ) === $target_dir && in_array( $basename, $names, true ) ) {
 				return (int) $attachment_id;
 			}
 		}

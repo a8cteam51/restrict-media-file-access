@@ -956,8 +956,9 @@ class AttachmentsFileManager {
 	private function is_file_of_another_attachment( int $attachment_id, string $folder, string $name ): bool {
 		global $wpdb;
 
-		$folder    = wp_normalize_path( $folder );
-		$like_name = $wpdb->esc_like( $name );
+		$folder          = wp_normalize_path( $folder );
+		$relative_folder = str_replace( wp_normalize_path( wp_upload_dir()['basedir'] . '/' ), '', $folder . '/' );
+		$like_name       = $wpdb->esc_like( $name );
 
 		$other_attachment_ids = $wpdb->get_col(
 			$wpdb->prepare(
@@ -970,7 +971,7 @@ class AttachmentsFileManager {
 			   AND main_file.meta_value LIKE %s
 			   AND ( main_file.meta_value = %s OR main_file.meta_value LIKE %s OR other_files.meta_value LIKE %s OR other_files.meta_value LIKE %s )",
 				$attachment_id,
-				'%' . $wpdb->esc_like( ltrim( _wp_relative_upload_path( $folder ) . '/', '/' ) ) . '%',
+				'%' . $wpdb->esc_like( $relative_folder ) . '%',
 				$name,
 				'%/' . $like_name,
 				'%"' . $like_name . '"%',

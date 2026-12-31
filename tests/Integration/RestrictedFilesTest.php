@@ -765,12 +765,12 @@ class RestrictedFilesTest extends WPTestCase {
 	/**
 	 * @dataProvider provide_extra_slashes
 	 */
-	public function test_public_files_of_another_image_are_found_when_a_path_has_an_extra_slash( string $uploads_slash, string $stored_slash ): void {
+	public function test_public_files_of_another_image_are_found_when_a_path_has_an_extra_slash( string $uploads_format, string $stored_slash ): void {
 		$attachment_id = $this->create_real_image();
 		$this->use_image_editor( $attachment_id, array( 'do' => 'save', 'target' => 'all', 'history' => '[{"r":90}]' ) );
 		$this->restrict_like_an_older_version( $attachment_id, array( 'photo-300x200.jpg', 'photo.jpg' ) );
 		$this->create_attachment( 'photo-1.jpg', array( 'sizes' => array( 'medium' => array( 'file' => 'photo-300x200.jpg', 'width' => 300, 'height' => 200 ) ) ), array(), array( 'photo-1.jpg' ) );
-		add_filter( 'upload_dir', fn( array $uploads ): array => array_merge( $uploads, array( 'basedir' => $this->uploads . $uploads_slash ) ), 20 );
+		add_filter( 'upload_dir', fn( array $uploads ): array => array_merge( $uploads, array( 'basedir' => sprintf( $uploads_format, dirname( $this->uploads ), basename( $this->uploads ) ) ) ), 20 );
 		update_post_meta( $attachment_id, '_original_file_path', $this->uploads . $stored_slash . '/2026/01/' . basename( get_attached_file( $attachment_id ) ) );
 
 		wp_delete_attachment( $attachment_id, true );
@@ -778,13 +778,16 @@ class RestrictedFilesTest extends WPTestCase {
 		$this->assertSame( array( 'photo-1.jpg', 'photo-300x200.jpg' ), $this->list_files( '/2026/01' ) );
 	}
 
-	public function test_protected_files_of_another_image_are_found_when_the_uploads_folder_has_an_extra_slash(): void {
+	/**
+	 * @dataProvider provide_uploads_formats
+	 */
+	public function test_protected_files_of_another_image_are_found_when_the_uploads_folder_has_an_extra_slash( string $uploads_format ): void {
 		$photo         = $this->provide_attachments()['plain'];
 		$attachment_id = $this->create_attachment( ...$photo );
 		rmfa_set_file_as_protected( $attachment_id );
 		rmfa_set_file_as_protected( $this->create_attachment( ...array( ...$photo, '' ) ) );
 		$files = $this->list_files( '/.protected' );
-		add_filter( 'upload_dir', fn( array $uploads ): array => array_merge( $uploads, array( 'basedir' => $this->uploads . '/' ) ), 20 );
+		add_filter( 'upload_dir', fn( array $uploads ): array => array_merge( $uploads, array( 'basedir' => sprintf( $uploads_format, dirname( $this->uploads ), basename( $this->uploads ) ) ) ), 20 );
 
 		wp_delete_attachment( $attachment_id, true );
 
@@ -792,11 +795,19 @@ class RestrictedFilesTest extends WPTestCase {
 		$this->assertSame( $files, $this->list_files( '/.protected' ) );
 	}
 
+	public function provide_uploads_formats(): array {
+		return array(
+			'after the uploads folder'  => array( '%s/%s/' ),
+			'before the uploads folder' => array( '%s//%s' ),
+		);
+	}
+
 	public function provide_extra_slashes(): array {
 		return array(
-			'in the stored path'       => array( '', '/' ),
-			'after the uploads folder' => array( '/', '' ),
-			'in both'                  => array( '/', '/' ),
+			'in the stored path'        => array( '%s/%s', '/' ),
+			'after the uploads folder'  => array( '%s/%s/', '' ),
+			'in both'                   => array( '%s/%s/', '/' ),
+			'before the uploads folder' => array( '%s//%s', '' ),
 		);
 	}
 

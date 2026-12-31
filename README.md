@@ -212,7 +212,7 @@ We welcome contributions! Please feel free to submit a Pull Request.
 * Replace links to the originals and pre-edit versions of an image in posts when it is restricted, and restore them when the restriction is removed. While restricted, these links show the current version of the image. The video WordPress makes from an animated GIF has no protected link, so it is not available while the GIF is restricted.
 * Keep the names of new uploads different from every file of a restricted image, so two images can never share a file.
 * Restrict an image completely when another restricted image already has its name. Older versions kept its file in the public folder and showed the other image instead. It now gets its own folder inside `.protected`. Images that are already affected have to be restricted again.
-* Report an error when a file cannot be moved, instead of marking it as restricted or unrestricted.
+* Do not mark a file as restricted or unrestricted when it cannot be moved. The REST API returns an error in that case.
 * Serve the requested size of scaled, rotated and edited images instead of the full-size file. When an edit left a size out because the new image is too small for it, the edited full-size image is shown.
 * Keep the file name of an image that was edited while restricted when the restriction is removed, and keep track of its sizes and earlier versions.
 * Fix links in posts on sites that add arguments to attachment links or keep WordPress in its own directory.
